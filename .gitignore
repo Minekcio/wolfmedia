@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv*/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+
+# Build & Packaging (Nuitka / PyInstaller)
+build/
+dist/
+*.egg-info/
+*.dist/
+*.build/
+*.onefile-build/
+*.spec
+.wolfmedia_user_backup/
+WolfMedia/
+release_pack/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+backend/ui_dist/
+
+# Runtime User Data & Downloaded Binaries
+Data/
+*.log
+assets/*.zip
+
+# OS & IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
