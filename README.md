@@ -11,8 +11,9 @@
 
 <p align="center">
   <a href="https://github.com/Minekcio/wolfmedia/releases"><img src="https://img.shields.io/badge/Releases-Download%20EXE-D64559?style=for-the-badge" alt="Download Releases" /></a>
+  <a href="https://github.com/Minekcio/wolfmedia/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Minekcio/wolfmedia/ci.yml?branch=main&style=for-the-badge&label=CI%20Tests" alt="CI Tests" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-E8C47C?style=for-the-badge" alt="License GPL-3.0" /></a>
-  <a href="https://github.com/Minekcio/wolfmedia/actions/workflows/ci.yml"><img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-8B5CF6?style=for-the-badge" alt="Windows 10/11" /></a>
+  <a href="#installation"><img src="https://img.shields.io/badge/Platform-Windows%2010%2F11-8B5CF6?style=for-the-badge" alt="Windows 10/11" /></a>
 </p>
 
 ---
