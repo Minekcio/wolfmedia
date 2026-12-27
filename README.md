@@ -33,17 +33,23 @@ WolfMedia starts in **English** by default and includes a 1-click **EN / PL** la
 
 ## Screenshots
 
-### Download - Auto-Inspect Player, Size Estimates & Advanced Formats
+### Download - Auto-Inspect Player, Size Estimates & Startup Intro (`Crimson Harvest`)
 
 ![WolfMedia Download (Crimson Harvest)](docs/screenshots/01-download-crimson.png)
 
-| Download - Advanced Mode & Presets (`WMS Amber`) | Convert - Images Live A/B Slider + Zoom (`WMS Amber`) |
+**Startup Intro & Auto-Inspect Demo (60 FPS):**
+
+![WolfMedia Intro & Demo](docs/screenshots/00-intro-demo.webp)
+
+### Advanced Formats & Image A/B (`WMS Amber`)
+
+| Download - Advanced Mode & Presets | Convert - Images Live A/B Slider + Zoom |
 |---|---|
 | ![Download Advanced](docs/screenshots/02-download-advanced-amber.png) | ![Convert Images A/B](docs/screenshots/03-convert-images-ab.png) |
 
-### Convert & Enhance - 4-Slot Media Comparator & Local AI Stem Mixer
+### 4-Slot Media Comparator & Local AI (`Midnight Violet`)
 
-| Convert - Video & Audio 4-Slot Comparator (`Midnight Violet`) | Enhance - Local AI Live Stem Mixer (`Midnight Violet`) |
+| Convert - Video & Audio 4-Slot Comparator | Enhance - Local AI Live Stem Mixer |
 |---|---|
 | ![Convert Video & Audio](docs/screenshots/04-convert-video-audio.png) | ![Enhance AI Stem Mixer](docs/screenshots/05-enhance-ai-mixer.png) |
 
@@ -84,22 +90,8 @@ Build from a Git checkout or extract the complete GitHub source ZIP before runni
 
 ---
 
-## Project Structure & Development
-
-```text
-wolfmedia/
-├── WolfMedia.py                 # Desktop entrypoint (Nuitka / PyInstaller / source)
-├── Zbuduj_Aplikacje.bat         # Bilingual EN/PL interactive builder
-├── assets/                      # App icons (.png / .ico)
-├── backend/wolfmedia_app/       # Python backend (core/, engines/, api/, desktop.py)
-├── docs/screenshots/            # README screenshots
-├── frontend/                    # React + TypeScript + Tailwind v4 source
-├── scripts/                     # Build_EXE.bat & icon generator
-├── tests/                       # Pytest test suite
-├── ROADMAP.md                   # Planned post-v1.0 milestones
-├── THIRD-PARTY-LICENSES.md      # Open-source attributions
-└── .github/workflows/           # Windows CI (Ruff, Pytest, TypeScript/Vite)
-```
+<details>
+<summary><strong>Development &amp; Testing (For Contributors)</strong></summary>
 
 ```powershell
 # Backend lint & tests
@@ -115,6 +107,8 @@ npm.cmd run build
 # Run from source
 python WolfMedia.py
 ```
+
+</details>
 
 ---
 

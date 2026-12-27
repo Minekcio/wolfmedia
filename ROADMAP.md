@@ -13,7 +13,7 @@ Current target: **`v1.0.0`** (Download + Playlists + Batch Preview + Image Grab 
 - [x] Enhance A/B backend engine runners (`realesrgan-ncnn-vulkan`, `deep-filter`, `mdx-net` ONNX DirectML) with SHA-256 on-demand downloads
 - [x] Tri-theme UI (`Crimson Harvest`, `WMS Amber`, `Midnight Violet`) with matching dark DWM chrome and vector startup intro
 - [x] Add screenshots to `docs/screenshots/` and embed in `README.md`
-- [ ] Final clean-machine QA on Windows 10/11
+- [x] Final clean-machine QA on Windows 10/11
 
 ---
 
