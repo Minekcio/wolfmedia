@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertTriangle, Loader2, PlaySquare } from "lucide-react";
+import { AlertTriangle, Download, Loader2, PlaySquare, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { useI18n } from "../../i18n";
-import { api, pickNativeCookiesFile, pickNativeOutputDir } from "../../api/client";
+import {
+  api,
+  pickNativeCookiesFile,
+  pickNativeOutputDir,
+  pickNativeStashFile,
+} from "../../api/client";
 import { MediaPreviewPlayer } from "../../components/MediaPreviewPlayer";
 import { PlaylistModal } from "../../components/PlaylistModal";
 import { ThemedSelect } from "../../components/ThemedSelect";
@@ -23,9 +28,11 @@ import {
 } from "./grabUtils";
 import type {
   BrowserOption,
+  ExtInspectEvent,
   GrabAdvancedOptions,
   GrabInspectResult,
   PlaylistEntry,
+  StashImportResult,
   ToolsStatus,
   UserPreset,
 } from "../../types/api";
@@ -39,6 +46,8 @@ interface GrabViewProps {
   initialCookiesFile: string;
   savedUiState?: Record<string, unknown>;
   deferInit?: boolean;
+  extInspectSignal?: { seq: number; event: ExtInspectEvent } | null;
+  extAutoBatch?: boolean;
   playerUnmuted: boolean;
   playerVolume: number;
   onPlayerAudioChange: (unmuted: boolean, volume: number) => void;
@@ -56,6 +65,8 @@ export function GrabView({
   initialCookiesFile,
   savedUiState,
   deferInit = false,
+  extInspectSignal = null,
+  extAutoBatch = true,
   playerUnmuted,
   playerVolume,
   onPlayerAudioChange,
@@ -70,6 +81,9 @@ export function GrabView({
   const [inspecting, setInspecting] = useState(false);
   const [expandingPlaylist, setExpandingPlaylist] = useState(false);
   const [playlistBanner, setPlaylistBanner] = useState("");
+  const [stashBanner, setStashBanner] = useState("");
+  const [stashReview, setStashReview] = useState<StashImportResult | null>(null);
+  const [extInspectNonce, setExtInspectNonce] = useState(0);
   const [playlistModal, setPlaylistModal] = useState<{
     open: boolean;
     title: string;
@@ -134,7 +148,7 @@ export function GrabView({
     }
     hydratedRef.current = true;
     if (typeof savedUiState.preset === "string" && savedUiState.preset) {
-      setPreset(savedUiState.preset);
+      setPreset(savedUiState.preset === "discord_25" ? "discord_20" : savedUiState.preset);
     }
     if (typeof savedUiState.sponsorblock === "boolean") {
       setSponsorblock(savedUiState.sponsorblock);
@@ -196,6 +210,72 @@ export function GrabView({
   useEffect(() => {
     if (initialCookiesFile) setCookiesFile(initialCookiesFile);
   }, [initialCookiesFile]);
+
+  // Apply URLs sent from the Browser Extension (Inspect mode)
+  const lastExtSeqRef = useRef(0);
+  useEffect(() => {
+    if (!extInspectSignal || extInspectSignal.seq === lastExtSeqRef.current) return;
+    lastExtSeqRef.current = extInspectSignal.seq;
+    const incoming = extInspectSignal.event.urls
+      .map((u) => u.trim())
+      .filter((u) => isInspectableUrl(u));
+    if (incoming.length === 0) return;
+    setError("");
+    setPlaylistBanner("");
+    setStashBanner("");
+
+    if (extAutoBatch) {
+      const existing: string[] = [];
+      if (batchMode) {
+        for (const raw of batchUrls.split(/\r?\n/)) {
+          const clean = raw.trim();
+          if (isInspectableUrl(clean)) existing.push(clean);
+        }
+      } else {
+        const curSingle = url.trim();
+        if (isInspectableUrl(curSingle)) existing.push(curSingle);
+      }
+
+      if (existing.length > 0) {
+        // Re-sending the exact same single URL refreshes it cleanly in Single mode
+        if (!batchMode && existing.length === 1 && incoming.length === 1 && incoming[0] === existing[0]) {
+          setInfo(null);
+          lastInspectedKeyRef.current = "";
+          setExtInspectNonce((n) => n + 1);
+          return;
+        }
+        const merged: string[] = [];
+        const seen = new Set<string>();
+        for (const u of [...existing, ...incoming]) {
+          if (!seen.has(u)) {
+            seen.add(u);
+            merged.push(u);
+          }
+        }
+        if (merged.length > 1) {
+          const focusTarget = incoming[0];
+          const focusIdx = merged.indexOf(focusTarget);
+          setBatchMode(true);
+          setBatchUrls(merged.join("\n"));
+          setBatchIndex(focusIdx >= 0 ? Math.min(focusIdx, MAX_BATCH_PREVIEW - 1) : 0);
+          return;
+        }
+      }
+    }
+
+    if (incoming.length === 1) {
+      setBatchMode(false);
+      setUrl(incoming[0]);
+      setInfo(null);
+      lastInspectedKeyRef.current = "";
+      setExtInspectNonce((n) => n + 1);
+    } else {
+      setBatchMode(true);
+      setBatchUrls(incoming.join("\n"));
+      setBatchIndex(0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [extInspectSignal]);
 
   const parsedBatchLinks = useMemo(() => {
     const seen = new Set<string>();
@@ -374,7 +454,7 @@ export function GrabView({
     const timer = setTimeout(() => void runInspect(clean, cookiesBrowser, cookiesFile), 450);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, cookiesBrowser, cookiesFile, batchMode, runInspect]);
+  }, [url, cookiesBrowser, cookiesFile, batchMode, extInspectNonce, runInspect]);
 
   useEffect(() => {
     if (!batchMode || batchPreviewLinks.length === 0) return;
@@ -409,7 +489,78 @@ export function GrabView({
     setUrl(next);
     setError("");
     setPlaylistBanner("");
+    setStashBanner("");
     if (info && info.url !== next.trim()) setInfo(null);
+  };
+
+  const formatStashSummary = (res: StashImportResult): string => {
+    let msg = t.grab.stashImportedBanner
+      .replace("{imported}", String(res.importedCount))
+      .replace("{total}", String(res.totalCount));
+    if (res.skippedCount > 0) {
+      msg += ` (${t.grab.stashSkippedBanner.replace("{skipped}", String(res.skippedCount))})`;
+    }
+    return msg;
+  };
+
+  const applyImportedStashToBatch = (res: StashImportResult) => {
+    const urls = res.items.map((it) => it.url).filter(Boolean);
+    if (urls.length === 0) return;
+    if (urls.length === 1) {
+      setBatchMode(false);
+      setUrl(urls[0]);
+      setInfo(null);
+      lastInspectedKeyRef.current = "";
+      setExtInspectNonce((n) => n + 1);
+    } else {
+      setBatchMode(true);
+      setBatchUrls(urls.join("\n"));
+      setBatchIndex(0);
+    }
+    setStashBanner(formatStashSummary(res));
+    setStashReview(null);
+  };
+
+  const handleQueueImportedStash = async (res: StashImportResult) => {
+    setError("");
+    if (trimEnabled && isTrimRangeInvalid(trimStart, trimEnd)) {
+      setError(t.grab.trimInvalidRange);
+      return;
+    }
+    setSubmitting(true);
+    try {
+      for (const item of res.items) {
+        await queueSingleLink(item.url, item.title || "", "best");
+      }
+      setStashBanner(formatStashSummary(res));
+      setStashReview(null);
+      onJobCreated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleImportStash = async () => {
+    setError("");
+    setStashBanner("");
+    const picked = await pickNativeStashFile();
+    if (!picked) return;
+    try {
+      const res = await api.importStash(picked);
+      if (res.importedCount === 0) {
+        setError(t.grab.stashEmptyError);
+        return;
+      }
+      if (res.integrity === "verified" && res.skippedCount === 0) {
+        applyImportedStashToBatch(res);
+      } else {
+        setStashReview(res);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const queueSingleLink = async (link: string, resolvedTitle: string, chosenFmt: string) => {
@@ -591,9 +742,21 @@ export function GrabView({
       info.mediaType !== "image" &&
       info.qualities.length > 0 &&
       (effectiveAdvanced.enabled
-        ? effectiveAdvanced.mediaKind === "video" && effectiveAdvanced.maxHeight === 0
+        ? effectiveAdvanced.mediaKind === "video" &&
+          effectiveAdvanced.maxHeight === 0 &&
+          effectiveAdvanced.container !== "gif" &&
+          effectiveAdvanced.container !== "webp"
         : preset === "best"),
   );
+
+  const selectedAnimTarget = effectiveAdvanced.enabled
+    ? effectiveAdvanced.mediaKind === "video" &&
+      (effectiveAdvanced.container === "gif" || effectiveAdvanced.container === "webp")
+      ? effectiveAdvanced.container
+      : ""
+    : preset === "gif" || preset === "webp"
+      ? preset
+      : "";
 
   return (
     <div className="h-full max-w-[1440px] mx-auto flex flex-col gap-5">
@@ -622,6 +785,7 @@ export function GrabView({
         submitting={submitting}
         canDownload={canDownload}
         playlistBanner={playlistBanner}
+        stashBanner={stashBanner}
         singleHasPlaylist={singleHasPlaylist}
         batchHasPlaylistUrl={batchHasPlaylistUrl}
         info={info}
@@ -630,6 +794,7 @@ export function GrabView({
         onBatchUrlsChange={(next) => {
           setBatchUrls(next);
           setPlaylistBanner("");
+          setStashBanner("");
         }}
         onSetBatchMode={setBatchMode}
         onPasteBatchLines={(lines) => {
@@ -639,6 +804,7 @@ export function GrabView({
         }}
         onRefreshSingle={() => void runInspect(url, cookiesBrowser, cookiesFile)}
         onStart={() => void handleStart()}
+        onImportStash={() => void handleImportStash()}
         onOpenSinglePlaylist={() =>
           void openPlaylistPicker(
             info?.url || url,
@@ -694,7 +860,9 @@ export function GrabView({
                       )}
                       {info.mediaType === "image" && (
                         <span className="font-tech text-[10.5px] text-[var(--wm-gold)]">
-                          {t.grab.imageOriginalNote}
+                          {selectedAnimTarget
+                            ? t.grab.imageConvertNote.replace("{fmt}", selectedAnimTarget.toUpperCase())
+                            : t.grab.imageOriginalNote}
                         </span>
                       )}
                       {singleEstimate.label && (
@@ -892,6 +1060,103 @@ export function GrabView({
         onClose={() => setPlaylistModal((prev) => ({ ...prev, open: false }))}
         onConfirm={handlePlaylistConfirm}
       />
+
+      {stashReview && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget && !submitting) setStashReview(null);
+          }}
+        >
+          <div className="w-full max-w-xl rounded-[10px] wolf-popover overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[var(--wm-border)] bg-[var(--wm-panel)] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                {stashReview.integrity === "verified" ? (
+                  <ShieldCheck className="w-4 h-4 text-emerald-300 shrink-0" />
+                ) : (
+                  <ShieldAlert className="w-4 h-4 text-[var(--wm-gold)] shrink-0" />
+                )}
+                <h3 className="text-[14px] font-semibold text-[var(--wm-text)] truncate">
+                  {t.grab.stashReviewTitle}
+                </h3>
+                <span
+                  className={`font-tech text-[10px] px-2 py-0.5 rounded-[4px] border shrink-0 ${
+                    stashReview.integrity === "verified"
+                      ? "bg-emerald-500/12 border-emerald-500/35 text-emerald-300"
+                      : "bg-[var(--wm-gold-soft)] border-[var(--wm-gold-border)] text-[var(--wm-gold)]"
+                  }`}
+                >
+                  {stashReview.integrity === "verified"
+                    ? t.grab.stashVerifiedBadge
+                    : t.grab.stashModifiedBadge}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setStashReview(null)}
+                className="w-7 h-7 rounded-[5px] hover:bg-white/[0.08] text-[var(--wm-text-muted)] hover:text-[var(--wm-text)] flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="p-3 rounded-[7px] wolf-card !border-[var(--wm-gold-border)]/60 space-y-1">
+                <p className="text-[12.5px] font-medium text-[var(--wm-text)]">
+                  {formatStashSummary(stashReview)}
+                </p>
+                <p className="text-[11.5px] text-[var(--wm-text-muted)] leading-relaxed">
+                  {t.grab.stashModifiedBody}
+                </p>
+              </div>
+
+              <div className="max-h-60 overflow-y-auto rounded-[7px] bg-[var(--wm-input)] border border-[var(--wm-border)] divide-y divide-[var(--wm-border)]">
+                {stashReview.items.map((item, idx) => (
+                  <div key={`${item.url}-${idx}`} className="px-3 py-2 space-y-0.5">
+                    {item.title && (
+                      <p className="text-[12px] font-medium text-[var(--wm-text)] truncate">
+                        {item.title}
+                      </p>
+                    )}
+                    <p className="font-tech text-[11px] text-[var(--wm-text-muted)] truncate">
+                      {item.url}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="px-5 py-3 border-t border-[var(--wm-border)] bg-[var(--wm-panel)] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => setStashReview(null)}
+                className="h-9 px-3.5 rounded-[6px] wolf-btn-secondary text-[12.5px] font-medium cursor-pointer"
+              >
+                {t.grab.stashCancel}
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => applyImportedStashToBatch(stashReview)}
+                className="h-9 px-4 rounded-[6px] wolf-btn-secondary text-[12.5px] font-medium text-[var(--wm-gold)] cursor-pointer"
+              >
+                {t.grab.stashLoadBatch} ({stashReview.importedCount})
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleQueueImportedStash(stashReview)}
+                className="h-9 px-4 rounded-[6px] wolf-btn-primary disabled:opacity-45 text-[12.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {submitting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                {t.grab.stashQueueAll} ({stashReview.importedCount})
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

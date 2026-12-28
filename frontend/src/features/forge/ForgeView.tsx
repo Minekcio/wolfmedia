@@ -78,7 +78,9 @@ const DEFAULT_VID_OPTS: VideoForgeOptions = {
   targetMb: 9.5,
   trimStart: "",
   trimEnd: "",
-  lossless: true,
+  trimAction: "keep",
+  lossless: false,
+  losslessV2: true,
   gifFps: 15,
   gifWidth: 540,
   audioFormat: "mp3",
@@ -213,9 +215,13 @@ export function ForgeView({
       }
       if (savedUiState.vidOpts && typeof savedUiState.vidOpts === "object") {
         userToggledStripMediaRef.current = true;
-        const merged = {
+        const savedVid = savedUiState.vidOpts as Partial<VideoForgeOptions>;
+        const merged: VideoForgeOptions = {
           ...DEFAULT_VID_OPTS,
-          ...(savedUiState.vidOpts as Partial<VideoForgeOptions>),
+          ...savedVid,
+          lossless: savedVid.losslessV2 ? Boolean(savedVid.lossless) : false,
+          losslessV2: true,
+          trimAction: savedVid.trimAction === "remove" ? "remove" : "keep",
           trimStart: "",
           trimEnd: "",
         };
@@ -516,6 +522,12 @@ export function ForgeView({
   const mediaFxCount = countMediaEffects(vidOpts, Boolean(isAudioSelection));
   const activeLoudnessKey = customLoudness ? "custom" : loudnessPresetKey(vidOpts.targetLufs);
 
+  const effectiveLosslessTrim =
+    vidOpts.mode === "trim" &&
+    vidOpts.lossless &&
+    mediaFxCount === 0 &&
+    (vidOpts.trimAction || "keep") !== "remove";
+
   const mediaOutputExt =
     vidOpts.mode === "webm"
       ? "webm"
@@ -523,9 +535,11 @@ export function ForgeView({
         ? "gif"
         : vidOpts.mode === "extract_audio" || vidOpts.mode === "normalize_audio"
           ? vidOpts.audioFormat
-          : vidOpts.mode === "trim" && (vidOpts.lossless || isAudioSelection) && selectedMediaFile?.ext
+          : vidOpts.mode === "trim" && (effectiveLosslessTrim || isAudioSelection) && selectedMediaFile?.ext
             ? selectedMediaFile.ext
             : "mp4";
+
+  const trimInvalid = subMode === "media" && isTrimRangeInvalid(vidOpts.trimStart, vidOpts.trimEnd);
 
   const availableModes = isAudioSelection
     ? ([
@@ -1112,6 +1126,35 @@ export function ForgeView({
                   </div>
                 </div>
 
+                {vidOpts.mode === "trim" && (
+                  <div className="space-y-1">
+                    <div className="p-[2px] rounded-[6px] wolf-segmented grid grid-cols-2 gap-[2px]">
+                      <button
+                        type="button"
+                        onClick={() => setVidOpts((o) => ({ ...o, trimAction: "keep" }))}
+                        className={`h-7 px-2 rounded-[4px] text-[11px] font-semibold transition-colors cursor-pointer ${
+                          (vidOpts.trimAction || "keep") === "keep"
+                            ? "bg-[var(--wm-accent)] text-[var(--wm-accent-fg)]"
+                            : "text-[var(--wm-text-muted)] hover:text-[var(--wm-text)]"
+                        }`}
+                      >
+                        {t.forge.trimActionKeep}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVidOpts((o) => ({ ...o, trimAction: "remove" }))}
+                        className={`h-7 px-2 rounded-[4px] text-[11px] font-semibold transition-colors cursor-pointer ${
+                          vidOpts.trimAction === "remove"
+                            ? "bg-rose-500/80 text-white"
+                            : "text-[var(--wm-text-muted)] hover:text-[var(--wm-text)]"
+                        }`}
+                      >
+                        {t.forge.trimActionRemove}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-2 gap-2">
                   <div>
                     <label className="text-[11px] text-[var(--wm-text-muted)] block mb-1">{t.grab.start}</label>
@@ -1150,6 +1193,9 @@ export function ForgeView({
                     />
                   </div>
                 </div>
+                {trimInvalid && (
+                  <p className="text-[11px] text-rose-300 leading-snug">{t.grab.trimInvalidRange}</p>
+                )}
 
                 {vidOpts.mode === "target_mb" && (
                   <div className="space-y-2">
@@ -1176,7 +1222,7 @@ export function ForgeView({
                       className="font-tech w-full h-9 px-3 rounded-[6px] wolf-input text-[12px]"
                     />
                     <div className="flex gap-1.5">
-                      {[9.5, 24, 48].map((mb) => {
+                      {[9.5, 19, 48].map((mb) => {
                         const active = Math.abs(vidOpts.targetMb - mb) < 0.01;
                         return (
                           <button
@@ -1190,7 +1236,7 @@ export function ForgeView({
                               active ? "wolf-tile-active text-[var(--wm-gold)]" : "wolf-tile"
                             }`}
                           >
-                            {mb === 9.5 ? "10 MB" : mb === 24 ? "25 MB" : "50 MB"}
+                            {mb === 9.5 ? "10 MB" : mb === 19 ? "20 MB" : "50 MB"}
                           </button>
                         );
                       })}
@@ -1200,22 +1246,43 @@ export function ForgeView({
 
                 {vidOpts.mode === "trim" && (
                   <div className="space-y-1">
-                    <label
-                      className={`flex items-center gap-2 text-[12px] ${
-                        mediaFxCount > 0 ? "text-[var(--wm-text-dim)] cursor-not-allowed" : "text-[var(--wm-text)] cursor-pointer"
-                      }`}
-                    >
-                      <input
-                        type="checkbox"
-                        disabled={mediaFxCount > 0}
-                        checked={mediaFxCount > 0 ? false : vidOpts.lossless}
-                        onChange={(e) => setVidOpts((o) => ({ ...o, lossless: e.target.checked }))}
-                      />
-                      {t.forge.losslessCut}
-                    </label>
-                    {mediaFxCount > 0 && (
-                      <p className="text-[10.5px] text-[var(--wm-gold)]">{t.forge.losslessDisabledFx}</p>
-                    )}
+                    {(() => {
+                      const forceReencode = mediaFxCount > 0 || vidOpts.trimAction === "remove";
+                      return (
+                        <>
+                          <label
+                            className={`flex items-center gap-2 text-[12px] ${
+                              forceReencode
+                                ? "text-[var(--wm-text-dim)] cursor-not-allowed"
+                                : "text-[var(--wm-text)] cursor-pointer"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={forceReencode}
+                              checked={forceReencode ? false : vidOpts.lossless}
+                              onChange={(e) =>
+                                setVidOpts((o) => ({
+                                  ...o,
+                                  lossless: e.target.checked,
+                                  losslessV2: true,
+                                }))
+                              }
+                            />
+                            {t.forge.losslessCut}
+                          </label>
+                          {vidOpts.trimAction === "remove" ? (
+                            <p className="text-[10.5px] text-[var(--wm-gold)]">{t.forge.losslessDisabledCutOut}</p>
+                          ) : mediaFxCount > 0 ? (
+                            <p className="text-[10.5px] text-[var(--wm-gold)]">{t.forge.losslessDisabledFx}</p>
+                          ) : (
+                            <p className="text-[10.5px] text-[var(--wm-text-dim)] leading-snug">
+                              {vidOpts.lossless ? t.forge.losslessCopyHint : t.forge.losslessExactHint}
+                            </p>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 )}
 

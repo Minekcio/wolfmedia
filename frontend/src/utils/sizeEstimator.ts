@@ -122,6 +122,48 @@ export interface DownloadEstimate {
   isCapped: boolean;
 }
 
+function estimateAnimatedBytes(
+  fmt: "gif" | "webp",
+  effSec: number,
+  maxHeight = 0,
+  maxFps = 0,
+): number {
+  if (effSec <= 0) return 0;
+  const fps = maxFps > 0 ? Math.max(5, Math.min(30, maxFps)) : 15;
+  const fpsFactor = Math.pow(fps / 15, 0.85);
+  if (fmt === "gif") {
+    // Baseline: 540px wide (~304p 16:9) @ 15 fps palettegen+bayer ~= 480 KB/s
+    const baseH = 304;
+    const targetH = maxHeight > 0 ? Math.max(120, Math.min(1080, maxHeight)) : baseH;
+    const resFactor = Math.pow(targetH / baseH, 1.45);
+    return effSec * 480_000 * resFactor * fpsFactor + 12_000;
+  }
+  // Animated WebP baseline: 720px wide (~405p 16:9) @ 15 fps q=75 ~= 210 KB/s
+  const baseH = 405;
+  const targetH = maxHeight > 0 ? Math.max(120, Math.min(1080, maxHeight)) : baseH;
+  const resFactor = Math.pow(targetH / baseH, 1.35);
+  return effSec * 210_000 * resFactor * fpsFactor + 8_000;
+}
+
+function estimateImageConvertBytes(
+  srcBytes: number,
+  srcExt: string,
+  targetFmt: "" | "gif" | "webp",
+): number {
+  if (!srcBytes || srcBytes <= 0) return 0;
+  const src = (srcExt || "").toLowerCase();
+  if (!targetFmt || targetFmt === src) return srcBytes;
+  if (targetFmt === "gif") {
+    if (src === "webp") return srcBytes * 2.3;
+    return srcBytes * 1.15;
+  }
+  if (targetFmt === "webp") {
+    if (src === "gif") return srcBytes * 0.42;
+    return srcBytes * 0.65;
+  }
+  return srcBytes;
+}
+
 export function estimateDownloadSize(params: {
   info: GrabInspectResult | null;
   preset: string;
@@ -147,7 +189,15 @@ export function estimateDownloadSize(params: {
   }
 
   if (info.mediaType === "image") {
-    const bytes = info.estBytes || 0;
+    let targetFmt: "" | "gif" | "webp" = "";
+    if (advanced?.enabled) {
+      if (advanced.mediaKind === "video" && (advanced.container === "gif" || advanced.container === "webp")) {
+        targetFmt = advanced.container;
+      }
+    } else if (preset === "gif" || preset === "webp") {
+      targetFmt = preset;
+    }
+    const bytes = estimateImageConvertBytes(info.estBytes || 0, info.sourceExt || "", targetFmt);
     return {
       bytes,
       label: formatApproxBytes(bytes),
@@ -182,6 +232,22 @@ export function estimateDownloadSize(params: {
       };
     }
 
+    if (advanced.container === "gif" || advanced.container === "webp") {
+      const bytes = estimateAnimatedBytes(
+        advanced.container,
+        effSec,
+        advanced.maxHeight,
+        advanced.maxFps,
+      );
+      return {
+        bytes,
+        label: formatApproxBytes(bytes),
+        isTrimmed,
+        effDurationText,
+        isCapped: false,
+      };
+    }
+
     let base = pickVideoBaseBytes(info, formatSelector, advanced.maxHeight);
     const codecs = info.availableCodecs;
     const hasCodec = (c: string) => (Array.isArray(codecs) && codecs.length > 0 ? codecs.includes(c) : true);
@@ -190,6 +256,7 @@ export function estimateDownloadSize(params: {
       else if (advanced.videoCodec === "h265" && hasCodec("h265")) base *= 0.76;
       else if (advanced.videoCodec === "vp9" && hasCodec("vp9")) base *= 0.85;
       if (advanced.maxFps === 30) base *= 0.82;
+      else if (advanced.maxFps === 24) base *= 0.76;
     }
     const scaled = base * ratio;
     return {
@@ -201,6 +268,10 @@ export function estimateDownloadSize(params: {
     };
   }
 
+  if (preset === "gif" || preset === "webp") {
+    const bytes = estimateAnimatedBytes(preset, effSec, 0, 15);
+    return { bytes, label: formatApproxBytes(bytes), isTrimmed, effDurationText, isCapped: false };
+  }
   if (preset === "audio_mp3") {
     const bytes = estimateAudioBytes("mp3", "0", effSec, !stripMetadata);
     return { bytes, label: formatApproxBytes(bytes), isTrimmed, effDurationText, isCapped: false };
@@ -214,9 +285,21 @@ export function estimateDownloadSize(params: {
     return { bytes, label: formatApproxBytes(bytes), isTrimmed, effDurationText, isCapped: false };
   }
 
-  if (preset === "discord_10" || preset === "discord_25") {
-    const capBytes = preset === "discord_10" ? 9.5 * 1024 * 1024 : 24 * 1024 * 1024;
-    const base = pickVideoBaseBytes(info, "best", preset === "discord_10" ? 720 : 1080);
+  if (
+    preset === "discord_10" ||
+    preset === "discord_20" ||
+    preset === "discord_25" ||
+    preset === "discord_50"
+  ) {
+    const capMap: Record<string, { mb: number; label: string; res: number }> = {
+      discord_10: { mb: 9.5, label: "≤ 9.5 MB", res: 720 },
+      discord_20: { mb: 19, label: "≤ 19 MB", res: 1080 },
+      discord_25: { mb: 24, label: "≤ 24 MB", res: 1080 },
+      discord_50: { mb: 48, label: "≤ 48 MB", res: 1080 },
+    };
+    const spec = capMap[preset];
+    const capBytes = spec.mb * 1024 * 1024;
+    const base = pickVideoBaseBytes(info, "best", spec.res);
     const scaled = base > 0 ? base * ratio : 0;
     if (scaled > 0 && scaled < capBytes) {
       return {
@@ -229,7 +312,7 @@ export function estimateDownloadSize(params: {
     }
     return {
       bytes: capBytes,
-      label: preset === "discord_10" ? "≤ 9.5 MB" : "≤ 24 MB",
+      label: spec.label,
       isTrimmed,
       effDurationText,
       isCapped: true,

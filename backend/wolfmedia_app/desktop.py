@@ -15,7 +15,14 @@ from typing import Any
 from .api.routes import WolfMediaService
 from .api.server import LocalApiServer
 from .core.paths import AppPaths, resolve_paths
-from .core.win_chrome import THEME_CHROME, apply_window_chrome, find_theme_icon, normalize_theme_id
+from .core.win_chrome import (
+    THEME_CHROME,
+    apply_window_chrome,
+    find_theme_icon,
+    focus_window,
+    normalize_theme_id,
+    sync_shortcut_icons_async,
+)
 from .version import APP_TITLE, APP_VERSION
 
 
@@ -71,7 +78,14 @@ class DesktopBridge:
     def apply_theme(self, theme: str) -> bool:
         if not self._window:
             return False
-        return apply_window_chrome(self._window, self._paths, normalize_theme_id(theme), pulse_frame=True)
+        return apply_window_chrome(
+            self._window,
+            self._paths,
+            normalize_theme_id(theme),
+            initial=False,
+            pulse_frame=False,
+            sync_shortcuts=True,
+        )
 
     def get_clipboard(self) -> str:
         """Read UTF-16 text from the Windows clipboard cleanly without browser permission prompts."""
@@ -176,6 +190,20 @@ class DesktopBridge:
         )
         return str(result[0]) if result else ""
 
+    def pick_stash_file(self) -> str:
+        import webview
+
+        if not self._window:
+            return ""
+        dialog_type = getattr(webview, "FileDialog", None)
+        mode = dialog_type.OPEN if dialog_type else webview.OPEN_DIALOG
+        result = self._window.create_file_dialog(
+            mode,
+            allow_multiple=False,
+            file_types=("WolfMedia Stash (*.wmqueue.json;*.json)", "All files (*.*)"),
+        )
+        return str(result[0]) if result else ""
+
 
 def _cleanup_stale_temp(temp_dir: Path, max_age_hours: float = 12.0) -> None:
     """Remove leftover temporary staging and preview files older than max_age_hours."""
@@ -198,7 +226,7 @@ def _cleanup_stale_temp(temp_dir: Path, max_age_hours: float = 12.0) -> None:
         pass
 
 
-def run_desktop(dev_server_only: bool = False, port: int = 0) -> None:
+def run_desktop(dev_server_only: bool = False, port: int | None = None) -> None:
     """Launch the local API server and pywebview Edge WebView2 desktop window."""
     paths = resolve_paths()
     _configure_logging(paths.logs_dir)
@@ -224,6 +252,7 @@ def run_desktop(dev_server_only: bool = False, port: int = 0) -> None:
     initial_theme = normalize_theme_id(str(service.config.get_config().get("theme_accent", "crimson-wheat")))
     initial_bg = THEME_CHROME[initial_theme]["bg_hex"]
     initial_icon = find_theme_icon(paths, initial_theme)
+    sync_shortcut_icons_async(paths, initial_theme)
 
     bridge = DesktopBridge(service, paths)
     window = webview.create_window(
@@ -245,7 +274,7 @@ def run_desktop(dev_server_only: bool = False, port: int = 0) -> None:
             if delay:
                 time.sleep(delay)
             theme_now = normalize_theme_id(str(service.config.get_config().get("theme_accent", "crimson-wheat")))
-            apply_window_chrome(window, paths, theme_now, pulse_frame=(delay > 0))
+            apply_window_chrome(window, paths, theme_now, initial=True, pulse_frame=(delay > 0))
 
     shown_ev = threading.Event()
     loaded_ev = threading.Event()
@@ -343,7 +372,63 @@ def run_desktop(dev_server_only: bool = False, port: int = 0) -> None:
         threading.Timer(0.45, _notify_window_shown).start()
         _bind_native_webview2()
 
+    def _dispatch_ext_inspect(event: dict[str, Any]) -> bool:
+        focus_window(window)
+        if not loaded_ev.is_set():
+            return False
+        payload = json.dumps(event, ensure_ascii=False)
+        try:
+            window.evaluate_js(
+                f"window.dispatchEvent(new CustomEvent('wolfmedia:ext-inspect', {{ detail: {payload} }}));"
+            )
+            return True
+        except Exception:
+            logging.exception("Failed to dispatch wolfmedia:ext-inspect event")
+            return False
+
+    def _dispatch_ext_queue() -> None:
+        if not loaded_ev.is_set():
+            return
+        try:
+            window.evaluate_js(
+                "window.dispatchEvent(new CustomEvent('wolfmedia:ext-queue-updated'));"
+            )
+        except Exception:
+            pass
+
+    def _dispatch_ext_theme(theme: str) -> None:
+        norm = normalize_theme_id(theme)
+        apply_window_chrome(window, paths, norm, initial=False, pulse_frame=False, sync_shortcuts=True)
+        if not loaded_ev.is_set():
+            return
+        payload = json.dumps(norm)
+        try:
+            window.evaluate_js(
+                f"window.dispatchEvent(new CustomEvent('wolfmedia:ext-theme', {{ detail: {payload} }}));"
+            )
+        except Exception:
+            pass
+
+    def _dispatch_ext_prefs(prefs: dict[str, Any]) -> None:
+        if not loaded_ev.is_set():
+            return
+        payload = json.dumps(prefs, ensure_ascii=False)
+        try:
+            window.evaluate_js(
+                f"window.dispatchEvent(new CustomEvent('wolfmedia:ext-prefs', {{ detail: {payload} }}));"
+            )
+        except Exception:
+            pass
+
+    service.set_ext_listeners(
+        on_inspect=_dispatch_ext_inspect,
+        on_queue=_dispatch_ext_queue,
+        on_theme=_dispatch_ext_theme,
+        on_prefs=_dispatch_ext_prefs,
+    )
+
     def _on_closing() -> None:
+        service.set_ext_listeners(on_inspect=None, on_queue=None, on_theme=None, on_prefs=None)
         service.queue.cancel_all()
 
     window.events.shown += _on_shown

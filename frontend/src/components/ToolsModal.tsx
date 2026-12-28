@@ -1,9 +1,26 @@
-import { useEffect, useState } from "react";
-import { X, Download, RefreshCw, CheckCircle2, AlertTriangle, FolderOpen, ShieldCheck, Trash2, Sparkles, Play } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  X,
+  Download,
+  RefreshCw,
+  CheckCircle2,
+  AlertTriangle,
+  FolderOpen,
+  ShieldCheck,
+  Trash2,
+  Sparkles,
+  Play,
+  Copy,
+  Check,
+  Eye,
+  EyeOff,
+  Puzzle,
+  Loader2,
+} from "lucide-react";
 import { useI18n } from "../i18n";
 import { api, pickNativeOutputDir } from "../api/client";
 import { ThemedSelect } from "./ThemedSelect";
-import type { AppConfig, EnhanceModel, ToolsStatus } from "../types/api";
+import type { AppConfig, EnhanceInstallState, EnhanceModel, ToolsStatus } from "../types/api";
 
 interface ToolsModalProps {
   open: boolean;
@@ -32,12 +49,19 @@ export function ToolsModal({
   const [stripExif, setStripExif] = useState(Boolean(config?.strip_exif_default ?? true));
   const [introAlways, setIntroAlways] = useState(Boolean(config?.intro_always_show));
   const [autoUpdateYtdlp, setAutoUpdateYtdlp] = useState(Boolean(config?.auto_update_ytdlp ?? true));
+  const [extAutoBatch, setExtAutoBatch] = useState(Boolean(config?.ext_auto_batch ?? true));
   const [maxConcurrent, setMaxConcurrent] = useState<number>(config?.max_concurrent_jobs ?? 2);
   const [savedFlag, setSavedFlag] = useState(false);
   const [busyMsg, setBusyMsg] = useState("");
   const [aiModels, setAiModels] = useState<EnhanceModel[]>([]);
+  const [aiInstall, setAiInstall] = useState<EnhanceInstallState | null>(null);
   const [confirmModel, setConfirmModel] = useState<EnhanceModel | null>(null);
   const [deletingModel, setDeletingModel] = useState(false);
+  const wasAiInstallingRef = useRef(false);
+  const [extPort, setExtPort] = useState<number>(47821);
+  const [showExtToken, setShowExtToken] = useState(false);
+  const [tokenCopied, setTokenCopied] = useState(false);
+  const [regenBusy, setRegenBusy] = useState(false);
 
   useEffect(() => {
     if (config) {
@@ -46,16 +70,37 @@ export function ToolsModal({
       setStripExif(Boolean(config.strip_exif_default));
       setIntroAlways(Boolean(config.intro_always_show));
       setAutoUpdateYtdlp(Boolean(config.auto_update_ytdlp ?? true));
+      setExtAutoBatch(Boolean(config.ext_auto_batch ?? true));
       setMaxConcurrent(config.max_concurrent_jobs || 2);
     }
   }, [config]);
 
+  const refreshAiModels = async () => {
+    try {
+      const res = await api.getEnhanceModels();
+      setAiModels(res.models);
+      const inst = res.install || null;
+      setAiInstall(inst);
+      if (wasAiInstallingRef.current && !inst?.active) {
+        wasAiInstallingRef.current = false;
+        onModelsChanged?.();
+      } else if (inst?.active) {
+        wasAiInstallingRef.current = true;
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     onRefreshTools();
+    void refreshAiModels();
     void api
-      .getEnhanceModels()
-      .then((res) => setAiModels(res.models))
+      .health()
+      .then((h) => {
+        if (typeof h.port === "number" && h.port > 0) setExtPort(h.port);
+      })
       .catch(() => {});
     if (!config) {
       void api
@@ -66,13 +111,31 @@ export function ToolsModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
+  useEffect(() => {
+    if (!open || !aiInstall?.active) return;
+    const id = setInterval(() => void refreshAiModels(), 700);
+    return () => clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, aiInstall?.active]);
+
+  const handleInstallModel = async (modelId: string) => {
+    setBusyMsg("");
+    try {
+      await api.installEnhanceModel(modelId);
+      wasAiInstallingRef.current = true;
+      await refreshAiModels();
+      onModelsChanged?.();
+    } catch (err) {
+      setBusyMsg(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleConfirmDeleteModel = async () => {
     if (!confirmModel) return;
     setDeletingModel(true);
     try {
       await api.removeEnhanceModel(confirmModel.id);
-      const res = await api.getEnhanceModels();
-      setAiModels(res.models);
+      await refreshAiModels();
       onModelsChanged?.();
       setConfirmModel(null);
     } catch (err) {
@@ -101,6 +164,7 @@ export function ToolsModal({
       strip_exif_default: stripExif,
       intro_always_show: introAlways,
       auto_update_ytdlp: autoUpdateYtdlp,
+      ext_auto_batch: extAutoBatch,
       max_concurrent_jobs: maxConcurrent,
     });
     onConfigUpdated(updated);
@@ -111,6 +175,44 @@ export function ToolsModal({
   const handleBrowse = async () => {
     const picked = await pickNativeOutputDir();
     if (picked) setOutputDir(picked);
+  };
+
+  const handleCopyExtToken = async () => {
+    const tok = config?.extension_token || "";
+    if (!tok) return;
+    let copied = false;
+    if (window.pywebview?.api?.set_clipboard) {
+      try {
+        copied = await window.pywebview.api.set_clipboard(tok);
+      } catch {
+        copied = false;
+      }
+    }
+    if (!copied && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(tok);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+    if (copied) {
+      setTokenCopied(true);
+      setTimeout(() => setTokenCopied(false), 1800);
+    }
+  };
+
+  const handleRegenerateExtToken = async () => {
+    setRegenBusy(true);
+    try {
+      const updated = await api.regenerateExtensionToken();
+      onConfigUpdated(updated);
+      setTokenCopied(false);
+    } catch (err) {
+      setBusyMsg(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRegenBusy(false);
+    }
   };
 
   return (
@@ -323,15 +425,128 @@ export function ToolsModal({
             </div>
           </section>
 
+          <section className="space-y-3 pt-2">
+            <div>
+              <span className="wolf-section-label">{t.toolsModal.extSection}</span>
+              <p className="text-[11.5px] text-[var(--wm-text-dim)] mt-1">{t.toolsModal.extHint}</p>
+            </div>
+
+            <div className="p-3.5 rounded-[8px] wolf-card space-y-3">
+              <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                <span className="text-[var(--wm-text-muted)] inline-flex items-center gap-1.5">
+                  <Puzzle className="w-3.5 h-3.5 text-[var(--wm-gold)]" />
+                  {t.toolsModal.extPortLabel}
+                </span>
+                <span className="font-tech text-[11px] text-[var(--wm-gold)]">
+                  http://127.0.0.1:{extPort}
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[11px] text-[var(--wm-text-muted)] block">
+                  {t.toolsModal.extTokenLabel}
+                </label>
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 flex items-center">
+                    <input
+                      readOnly
+                      type={showExtToken ? "text" : "password"}
+                      value={config?.extension_token || ""}
+                      className="w-full h-9 pl-3 pr-9 rounded-[6px] wolf-input font-tech text-[12px] select-text"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowExtToken((v) => !v)}
+                      title={showExtToken ? t.toolsModal.extHideToken : t.toolsModal.extShowToken}
+                      className="absolute right-2 p-1 rounded-[4px] hover:bg-white/[0.08] text-[var(--wm-text-muted)] hover:text-[var(--wm-text)] transition-colors cursor-pointer"
+                    >
+                      {showExtToken ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={!config?.extension_token}
+                    onClick={() => void handleCopyExtToken()}
+                    className="h-9 px-3 rounded-[6px] wolf-btn-primary disabled:opacity-45 text-[12px] font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    {tokenCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {tokenCopied ? t.toolsModal.extCopied : t.toolsModal.extCopyToken}
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={regenBusy}
+                    onClick={() => void handleRegenerateExtToken()}
+                    title={t.toolsModal.extRegenerate}
+                    className="h-9 px-2.5 rounded-[6px] wolf-btn-secondary disabled:opacity-45 text-[12px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 text-[var(--wm-gold)] ${regenBusy ? "animate-spin" : ""}`} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="pt-1 border-t border-[var(--wm-border)]/70 space-y-1">
+                <label className="flex items-center gap-2.5 text-[12px] text-[var(--wm-text)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={extAutoBatch}
+                    onChange={(e) => {
+                      const nextVal = e.target.checked;
+                      setExtAutoBatch(nextVal);
+                      void api
+                        .updateConfig({ ext_auto_batch: nextVal })
+                        .then((updated) => onConfigUpdated(updated))
+                        .catch(() => {});
+                    }}
+                  />
+                  {t.toolsModal.extAutoBatch}
+                </label>
+                <p className="text-[11px] text-[var(--wm-text-dim)] pl-6 leading-snug">
+                  {t.toolsModal.extAutoBatchHint}
+                </p>
+              </div>
+
+              <p className="text-[11px] text-[var(--wm-text-dim)] leading-snug">
+                {t.toolsModal.extInstallHint}
+              </p>
+            </div>
+          </section>
+
           {aiModels.length > 0 && (
             <section className="space-y-2.5 pt-2">
               <div>
                 <span className="wolf-section-label">{t.toolsModal.aiModelsSection}</span>
                 <p className="text-[11.5px] text-[var(--wm-text-dim)] mt-1">{t.toolsModal.aiModelsHint}</p>
               </div>
+
+              {aiInstall?.active && (
+                <div className="p-3 rounded-[8px] wolf-card !border-[var(--wm-gold-border)] space-y-2">
+                  <div className="flex justify-between text-[12px]">
+                    <span className="text-[var(--wm-gold)] font-medium">{aiInstall.message}</span>
+                    <span className="font-tech text-[var(--wm-text)] font-semibold">
+                      {Math.round(aiInstall.progress)}%
+                    </span>
+                  </div>
+                  <div className="w-full h-[4px] wolf-progress-track">
+                    <div
+                      className="h-full bg-gradient-to-r from-[var(--wm-accent)] to-[var(--wm-gold)] transition-all"
+                      style={{ width: `${aiInstall.progress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {aiInstall?.error && !aiInstall.active && (
+                <p className="text-[12px] text-rose-200 bg-rose-500/10 border border-rose-500/25 rounded-[6px] px-3 py-2 break-words">
+                  {aiInstall.error}
+                </p>
+              )}
+
               <div className="space-y-1.5">
                 {aiModels.map((m) => {
                   const mbDisk = m.diskBytes > 0 ? `${(m.diskBytes / (1024 * 1024)).toFixed(1)} MB` : `~${m.sizeMb} MB`;
+                  const isThisInstalling = Boolean(aiInstall?.active && aiInstall.modelId === m.id);
                   return (
                     <div
                       key={m.id}
@@ -346,14 +561,29 @@ export function ToolsModal({
                           </p>
                         </div>
                       </div>
-                      {m.installed && (
+                      {m.installed ? (
                         <button
                           type="button"
+                          disabled={Boolean(aiInstall?.active)}
                           onClick={() => setConfirmModel(m)}
-                          className="h-7 px-2.5 rounded-[5px] bg-rose-500/12 hover:bg-rose-500/24 border border-rose-500/30 text-rose-200 text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                          className="h-7 px-2.5 rounded-[5px] bg-rose-500/12 hover:bg-rose-500/24 disabled:opacity-45 border border-rose-500/30 text-rose-200 text-[11px] font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
                         >
                           <Trash2 className="w-3 h-3" />
                           {t.toolsModal.removeModelBtn}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={Boolean(aiInstall?.active)}
+                          onClick={() => void handleInstallModel(m.id)}
+                          className="h-7 px-2.5 rounded-[5px] wolf-btn-secondary disabled:opacity-45 text-[11px] font-medium inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+                        >
+                          {isThisInstalling ? (
+                            <Loader2 className="w-3 h-3 text-[var(--wm-gold)] animate-spin" />
+                          ) : (
+                            <Download className="w-3 h-3 text-[var(--wm-gold)]" />
+                          )}
+                          {isThisInstalling ? t.toolsModal.installingModelBtn : t.toolsModal.installModelBtn}
                         </button>
                       )}
                     </div>

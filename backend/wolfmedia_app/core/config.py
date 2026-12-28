@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import secrets
 import threading
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -29,6 +30,8 @@ class AppConfig:
     intro_last_seen_version: str = ""
     auto_update_ytdlp: bool = True
     ytdlp_last_check_ts: float = 0.0
+    extension_token: str = ""
+    ext_auto_batch: bool = True
     ui_state: dict[str, Any] = field(default_factory=dict)
 
     @classmethod
@@ -60,6 +63,8 @@ class AppConfig:
             intro_last_seen_version=str(data.get("intro_last_seen_version") or ""),
             auto_update_ytdlp=bool(data.get("auto_update_ytdlp", True)),
             ytdlp_last_check_ts=last_ytdlp_ts,
+            extension_token=str(data.get("extension_token") or "").strip(),
+            ext_auto_batch=bool(data.get("ext_auto_batch", True)),
             ui_state=ui_state,
         )
         return cfg
@@ -125,13 +130,13 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
         },
     },
     {
-        "id": "builtin-vid-discord-25",
-        "name": "Clip → Discord Nitro 25 MB",
+        "id": "builtin-vid-discord-20",
+        "name": "Clip → Discord 20 MB",
         "category": "video",
         "builtin": True,
         "options": {
             "mode": "target_mb",
-            "targetMb": 24.0,
+            "targetMb": 19.0,
             "trimStart": "",
             "trimEnd": "",
             "lossless": False,
@@ -140,7 +145,27 @@ BUILTIN_PRESETS: list[dict[str, Any]] = [
             "normalizeLufs": False,
             "targetLufs": -14.0,
             "preserveTree": True,
-            "namePattern": "{name}_25mb",
+            "namePattern": "{name}_20mb",
+            "startIndex": 1,
+        },
+    },
+    {
+        "id": "builtin-vid-discord-50",
+        "name": "Clip → Discord 50 MB",
+        "category": "video",
+        "builtin": True,
+        "options": {
+            "mode": "target_mb",
+            "targetMb": 48.0,
+            "trimStart": "",
+            "trimEnd": "",
+            "lossless": False,
+            "gifFps": 15,
+            "gifWidth": 640,
+            "normalizeLufs": False,
+            "targetLufs": -14.0,
+            "preserveTree": True,
+            "namePattern": "{name}_50mb",
             "startIndex": 1,
         },
     },
@@ -192,6 +217,12 @@ class ConfigStore:
         self._paths = paths
         self._lock = threading.Lock()
         self._config = self._load_config()
+        if not self._config.extension_token:
+            self._config.extension_token = secrets.token_urlsafe(24)
+            try:
+                atomic_write_json(self._paths.config_file, asdict(self._config))
+            except OSError:
+                pass
         self._user_presets = self._load_user_presets()
 
     def _load_config(self) -> AppConfig:
@@ -210,10 +241,27 @@ class ConfigStore:
         with self._lock:
             return asdict(self._config)
 
+    def get_extension_token(self) -> str:
+        with self._lock:
+            return self._config.extension_token
+
+    def regenerate_extension_token(self) -> dict[str, Any]:
+        with self._lock:
+            self._config.extension_token = secrets.token_urlsafe(24)
+            snapshot = asdict(self._config)
+            atomic_write_json(self._paths.config_file, snapshot)
+            return snapshot
+
     def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
-            merged = {**asdict(self._config), **patch}
+            current = asdict(self._config)
+            clean_patch = dict(patch)
+            if not str(clean_patch.get("extension_token") or "").strip():
+                clean_patch.pop("extension_token", None)
+            merged = {**current, **clean_patch}
             self._config = AppConfig.from_dict(merged, self._paths.default_output_dir)
+            if not self._config.extension_token:
+                self._config.extension_token = current.get("extension_token") or secrets.token_urlsafe(24)
             snapshot = asdict(self._config)
             atomic_write_json(self._paths.config_file, snapshot)
             return snapshot

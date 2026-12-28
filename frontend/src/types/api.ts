@@ -11,6 +11,7 @@ export interface HealthInfo {
   packaged: boolean;
   heifSupported: boolean;
   dataDir: string;
+  port?: number;
 }
 
 export interface AppConfig {
@@ -28,13 +29,40 @@ export interface AppConfig {
   intro_always_show?: boolean;
   intro_last_seen_version?: string;
   auto_update_ytdlp?: boolean;
+  extension_token?: string;
+  ext_auto_batch?: boolean;
   ui_state?: Record<string, unknown>;
+}
+
+export interface ExtInspectEvent {
+  urls: string[];
+  titles?: string[];
+  mode?: "single" | "batch";
+}
+
+export interface StashImportItem {
+  url: string;
+  title: string;
+  addedAt: string;
+}
+
+export interface StashImportResult {
+  format: string;
+  version: number;
+  exportedAt: string;
+  integrity: "verified" | "modified";
+  items: StashImportItem[];
+  totalCount: number;
+  importedCount: number;
+  skippedCount: number;
+  truncated: boolean;
+  skippedReasons: string[];
 }
 
 export interface GrabAdvancedOptions {
   enabled: boolean;
   mediaKind: "video" | "audio";
-  container: "mp4" | "mkv" | "webm" | "mov" | "avi" | "flv";
+  container: "mp4" | "mkv" | "webm" | "mov" | "avi" | "flv" | "gif" | "webp";
   videoCodec: "auto" | "h264" | "h265" | "vp9" | "av1";
   audioFormat: "mp3" | "flac" | "wav" | "opus" | "m4a" | "aac" | "vorbis";
   audioBitrate: string;
@@ -126,6 +154,7 @@ export interface GrabInspectResult {
   qualities: QualityOption[];
   availableCodecs?: string[];
   mediaType?: "video" | "image";
+  sourceExt?: string;
   imageCount?: number;
   estBytes?: number;
   bestAudioBytes?: number;
@@ -174,7 +203,9 @@ export interface VideoForgeOptions {
   targetMb: number;
   trimStart: string;
   trimEnd: string;
+  trimAction?: "keep" | "remove";
   lossless: boolean;
+  losslessV2?: boolean;
   gifFps: number;
   gifWidth: number;
   audioFormat: string;
@@ -325,6 +356,7 @@ declare global {
         pick_folder: () => Promise<string[]>;
         pick_output_dir: () => Promise<string>;
         pick_cookies_file?: () => Promise<string>;
+        pick_stash_file?: () => Promise<string>;
       };
     };
   }

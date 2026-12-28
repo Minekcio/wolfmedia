@@ -5,6 +5,7 @@ import type {
   EnhanceInstallState,
   EnhanceModel,
   EnhancePreviewResult,
+  ExtInspectEvent,
   GrabAdvancedOptions,
   GrabInspectResult,
   HardwareProfile,
@@ -16,6 +17,7 @@ import type {
   PlaylistExpandResult,
   QueueJob,
   QueueState,
+  StashImportResult,
   ToolsStatus,
   UserPreset,
   VideoForgeOptions,
@@ -38,6 +40,14 @@ export const api = {
   getConfig: () => apiFetch<AppConfig>("/api/config"),
   updateConfig: (patch: Partial<AppConfig>) =>
     apiFetch<AppConfig>("/api/config", { method: "POST", body: JSON.stringify(patch) }),
+  regenerateExtensionToken: () =>
+    apiFetch<AppConfig>("/api/config/regenerate-token", { method: "POST" }),
+  drainExtInbox: () => apiFetch<{ events: ExtInspectEvent[] }>("/api/desktop/ext-inbox"),
+  importStash: (path: string) =>
+    apiFetch<StashImportResult>("/api/stash/import", {
+      method: "POST",
+      body: JSON.stringify({ path }),
+    }),
 
   getPresets: () => apiFetch<{ presets: UserPreset[] }>("/api/presets"),
   savePreset: (
@@ -222,6 +232,13 @@ export async function pickNativeOutputDir(): Promise<string> {
 export async function pickNativeCookiesFile(): Promise<string> {
   if (window.pywebview?.api?.pick_cookies_file) {
     return window.pywebview.api.pick_cookies_file();
+  }
+  return "";
+}
+
+export async function pickNativeStashFile(): Promise<string> {
+  if (window.pywebview?.api?.pick_stash_file) {
+    return window.pywebview.api.pick_stash_file();
   }
   return "";
 }

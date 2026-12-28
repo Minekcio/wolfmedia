@@ -7,6 +7,7 @@ import {
   Info,
   RotateCw,
   ListMusic,
+  FileUp,
 } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { readClipboardText } from "../../components/InputContextMenu";
@@ -24,6 +25,7 @@ interface GrabUrlBarProps {
   submitting: boolean;
   canDownload: boolean;
   playlistBanner: string;
+  stashBanner: string;
   singleHasPlaylist: boolean;
   batchHasPlaylistUrl: boolean;
   info: GrabInspectResult | null;
@@ -34,6 +36,7 @@ interface GrabUrlBarProps {
   onPasteBatchLines: (lines: string[]) => void;
   onRefreshSingle: () => void;
   onStart: () => void;
+  onImportStash: () => void;
   onOpenSinglePlaylist: () => void;
   onOpenBatchPlaylist: () => void;
 }
@@ -48,6 +51,7 @@ export function GrabUrlBar({
   submitting,
   canDownload,
   playlistBanner,
+  stashBanner,
   singleHasPlaylist,
   batchHasPlaylistUrl,
   info,
@@ -58,6 +62,7 @@ export function GrabUrlBar({
   onPasteBatchLines,
   onRefreshSingle,
   onStart,
+  onImportStash,
   onOpenSinglePlaylist,
   onOpenBatchPlaylist,
 }: GrabUrlBarProps) {
@@ -144,6 +149,16 @@ export function GrabUrlBar({
             <ListPlus className="w-4 h-4 text-[var(--wm-gold)]" />
             <span className="hidden xl:inline">{t.grab.batchMode}</span>
           </button>
+
+          <button
+            type="button"
+            onClick={onImportStash}
+            className="h-11 px-3 rounded-[6px] wolf-btn-secondary text-[12.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+            title={t.grab.importStashTitle}
+          >
+            <FileUp className="w-4 h-4 text-[var(--wm-gold)]" />
+            <span className="hidden 2xl:inline">{t.grab.importStash}</span>
+          </button>
         </div>
       ) : (
         <div className="space-y-2">
@@ -161,6 +176,15 @@ export function GrabUrlBar({
             </div>
 
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onImportStash}
+                className="h-7 px-2.5 rounded-[5px] wolf-btn-secondary text-[11.5px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                title={t.grab.importStashTitle}
+              >
+                <FileUp className="w-3 h-3 text-[var(--wm-gold)]" />
+                {t.grab.importStash}
+              </button>
               {batchHasPlaylistUrl && (
                 <button
                   disabled={expandingPlaylist}
@@ -203,6 +227,15 @@ export function GrabUrlBar({
               </span>
             </button>
           </div>
+        </div>
+      )}
+
+      {stashBanner && (
+        <div className="px-3.5 py-2 rounded-[6px] wolf-card !border-[var(--wm-gold-border)]/55 flex items-center justify-between gap-3">
+          <span className="text-[12px] text-[var(--wm-gold)] inline-flex items-center gap-2 min-w-0">
+            <FileUp className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{stashBanner}</span>
+          </span>
         </div>
       )}
 

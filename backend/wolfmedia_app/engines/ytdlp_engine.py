@@ -17,11 +17,25 @@ from ..core.fs_safe import safe_move, sanitize_filename
 from ..core.queue_manager import JobContext
 from .ffmpeg_engine import (
     compress_to_target_mb,
+    convert_video_to_animated,
     format_eta_seconds,
     parse_timestamp_seconds,
     validate_trim_range,
 )
-from .image_grab import download_image_grab_job, is_direct_image_url, probe_image_url
+from .image_grab import (
+    _head_content_length,
+    download_image_grab_job,
+    is_direct_image_url,
+    probe_image_url,
+)
+
+
+def _safe_int(val: Any, default: int = 0, lo: int = 0, hi: int = 4320) -> int:
+    try:
+        parsed = int(val)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(hi, parsed))
 
 
 def _utf8_env() -> dict[str, str]:
@@ -137,7 +151,7 @@ def expand_playlist_url(
     if js_rt:
         args.extend(["--js-runtimes", js_rt])
     args.extend(build_cookie_args(cookies_browser, cookies_file))
-    args.append(clean)
+    args.extend(["--", clean])
 
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     res = subprocess.run(
@@ -242,7 +256,7 @@ def build_inspect_args(
     # For public YouTube URLs, web_embedded yields 403-free progressive MP4 previews while default provides full 1080p/4K formats
     if not cookie_args and _is_youtube_url(url):
         args.extend(["--extractor-args", "youtube:player_client=web_embedded,android_vr,default"])
-    args.append(url.strip())
+    args.extend(["--", url.strip()])
     return args
 
 
@@ -271,7 +285,7 @@ def _pick_preview_stream(data: dict[str, Any]) -> dict[str, Any] | None:
         else:
             video_only.append(fmt)
 
-    def _score(f: dict[str, Any]) -> tuple[int, int, int]:
+    def _score(f: dict[str, Any]) -> tuple[int, int, int, int]:
         ext_bonus = 2 if str(f.get("ext") or "").lower() == "mp4" else 1
         u = str(f.get("url") or "")
         # Prefer web_embedded progressive streams (reliably HTTP 206 without PO-token 403s)
@@ -281,6 +295,7 @@ def _pick_preview_stream(data: dict[str, Any]) -> dict[str, Any] | None:
             client_bonus = 0
         else:
             client_bonus = 1
+        lang_pref = int(f.get("language_preference") or 0)
         h = int(f.get("height") or 0)
         if 360 <= h <= 1080:
             height_score = h
@@ -288,7 +303,7 @@ def _pick_preview_stream(data: dict[str, Any]) -> dict[str, Any] | None:
             height_score = 720 - (h - 1080) // 10
         else:
             height_score = h
-        return (client_bonus, ext_bonus, height_score)
+        return (client_bonus, lang_pref, ext_bonus, height_score)
 
     ranked: list[dict[str, Any]] = []
     has_audio = True
@@ -338,6 +353,27 @@ def _detect_video_codec_family(vcodec: str) -> str:
     return ""
 
 
+def _fallback_video_bytes(short_side: int, duration: float, fps: int = 30) -> int:
+    """Fallback bitrate-based byte estimate when extractors (e.g. Instagram / X) omit filesize and tbr."""
+    if duration <= 0 or short_side <= 0:
+        return 0
+    if short_side >= 2160:
+        kbps = 14_000.0
+    elif short_side >= 1440:
+        kbps = 7_500.0
+    elif short_side >= 1080:
+        kbps = 3_200.0
+    elif short_side >= 720:
+        kbps = 1_600.0
+    elif short_side >= 480:
+        kbps = 850.0
+    else:
+        kbps = 450.0
+    if fps >= 50:
+        kbps *= 1.35
+    return int((kbps * 1000.0 / 8.0) * duration)
+
+
 def _estimate_format_bytes(fmt: dict[str, Any], duration: float) -> int:
     """Return exact or bitrate-estimated byte size for a yt-dlp format entry."""
     size = int(fmt.get("filesize") or fmt.get("filesize_approx") or 0)
@@ -353,6 +389,7 @@ def _estimate_format_bytes(fmt: dict[str, Any], duration: float) -> int:
 def _build_image_inspect_result(probed: dict[str, Any]) -> dict[str, Any]:
     images = probed.get("images") or []
     first_url = str(images[0].get("url") or "") if images else ""
+    first_ext = str(images[0].get("ext") or "").lower() if images else ""
     est_bytes = max(0, int(probed.get("estBytes") or 0))
     return {
         "url": probed["url"],
@@ -364,6 +401,7 @@ def _build_image_inspect_result(probed: dict[str, Any]) -> dict[str, Any]:
         "durationText": "",
         "qualities": [],
         "mediaType": "image",
+        "sourceExt": first_ext,
         "imageCount": int(probed.get("imageCount") or len(images) or 1),
         "estBytes": est_bytes,
         "bestAudioBytes": 0,
@@ -446,17 +484,32 @@ def inspect_url(
         raise RuntimeError(err.splitlines()[-1][:300])
 
     data = json.loads(res.stdout)
+    # Instagram / Twitter multi-slide posts can return _type='playlist' with entries even under --no-playlist
+    if not data.get("formats") and isinstance(data.get("entries"), list) and data["entries"]:
+        first_entry = next((e for e in data["entries"] if isinstance(e, dict)), None)
+        if first_entry:
+            merged = {**data, **first_entry}
+            if not merged.get("title") and data.get("title"):
+                merged["title"] = data["title"]
+            data = merged
+
     duration = float(data.get("duration") or 0)
     raw_formats = data.get("formats") or []
+    if duration <= 0:
+        for fmt in raw_formats:
+            fdur = float(fmt.get("duration") or 0)
+            if fdur > 0:
+                duration = fdur
+                break
 
     heights: dict[int, dict[str, Any]] = {}
     available_codecs: set[str] = set()
     best_audio_size = 0
     best_audio_exact = False
     for fmt in raw_formats:
-        vcodec = fmt.get("vcodec") or "none"
-        acodec = fmt.get("acodec") or "none"
-        if vcodec == "none" and acodec != "none":
+        vcodec_raw = str(fmt.get("vcodec") or "").lower().strip()
+        acodec_raw = str(fmt.get("acodec") or "").lower().strip()
+        if vcodec_raw == "none" and acodec_raw not in ("", "none"):
             is_exact = bool(fmt.get("filesize"))
             sz = _estimate_format_bytes(fmt, duration)
             if sz > 0 and (
@@ -470,20 +523,26 @@ def inspect_url(
         best_audio_size = int(duration * 16_000)  # ~128 kbps audio fallback
 
     for fmt in raw_formats:
-        vcodec = str(fmt.get("vcodec") or "none")
-        acodec = str(fmt.get("acodec") or "none")
+        vcodec_raw = str(fmt.get("vcodec") or "").lower().strip()
+        acodec_raw = str(fmt.get("acodec") or "").lower().strip()
         height = int(fmt.get("height") or 0)
         width = int(fmt.get("width") or 0)
-        if height > 0 and vcodec != "none":
-            fam = _detect_video_codec_family(vcodec)
+        # Treat missing/null vcodec with positive video dimensions as valid video (common on Instagram / X)
+        if height > 0 and vcodec_raw != "none":
+            fam = _detect_video_codec_family(vcodec_raw)
             if fam:
                 available_codecs.add(fam)
             short_side = min(width, height) if width > 0 else height
-            is_exact = bool(fmt.get("filesize")) and str(fmt.get("protocol") or "").lower() in ("https", "http", "")
+            proto = str(fmt.get("protocol") or "").lower()
+            is_exact = bool(fmt.get("filesize")) and proto in ("https", "http", "")
             raw_sz = _estimate_format_bytes(fmt, duration)
-            total_sz = raw_sz + (best_audio_size if acodec == "none" and raw_sz > 0 else 0)
+            if raw_sz > 0:
+                total_sz = raw_sz + (best_audio_size if acodec_raw == "none" else 0)
+            else:
+                total_sz = 0
             prev = heights.get(short_side)
             fps = int(fmt.get("fps") or 0)
+            fmt_url = str(fmt.get("url") or "")
             # Prefer exact HTTPS filesize over inflated m3u8/HLS filesize_approx
             should_replace = (
                 prev is None
@@ -496,14 +555,65 @@ def inspect_url(
                     "label": f"{short_side}p" + (f" {fps}fps" if fps >= 50 else ""),
                     "height": short_side,
                     "estBytes": total_sz,
+                    "_fps": fps,
                     "_exact": is_exact,
+                    "_url": fmt_url if proto in ("https", "http", "") else "",
+                    "_hasAudio": acodec_raw != "none",
                 }
 
+    preview_stream = _pick_preview_stream(data)
+    sorted_raw = sorted(heights.values(), key=lambda x: x["height"], reverse=True)[:8]
+    top_bytes = sorted_raw[0]["estBytes"] if sorted_raw else _estimate_format_bytes(data, duration)
+
+    # Instagram / X / TikTok often omit filesize & tbr in yt-dlp JSON: probe CDN Content-Length (6s cold TLS)
+    if top_bytes == 0:
+        probe_candidates: list[tuple[str, dict[str, str], bool]] = []
+        if preview_stream and preview_stream.get("url"):
+            probe_candidates.append(
+                (
+                    str(preview_stream["url"]),
+                    dict(preview_stream.get("headers") or {}),
+                    bool(preview_stream.get("hasAudio", True)),
+                )
+            )
+        if sorted_raw and sorted_raw[0].get("_url"):
+            top_u = str(sorted_raw[0]["_url"])
+            if not any(u == top_u for u, _, _ in probe_candidates):
+                probe_candidates.append(
+                    (
+                        top_u,
+                        {str(k): str(v) for k, v in (data.get("http_headers") or {}).items() if k and v},
+                        bool(sorted_raw[0].get("_hasAudio", True)),
+                    )
+                )
+        for cand_u, cand_hdrs, cand_audio in probe_candidates:
+            probed_len = _head_content_length(cand_u, cand_hdrs, timeout=6)
+            if probed_len > 0:
+                if not cand_audio and best_audio_size > 0:
+                    probed_len += best_audio_size
+                top_bytes = probed_len
+                if sorted_raw and sorted_raw[0]["estBytes"] == 0:
+                    sorted_raw[0]["estBytes"] = top_bytes
+                break
+
+    # Fill any remaining 0-byte quality tiers using resolution + duration fallback so UI never hides Est. size
+    for item in sorted_raw:
+        if item["estBytes"] <= 0 and duration > 0:
+            est = _fallback_video_bytes(int(item["height"]), duration, int(item.get("_fps") or 30))
+            if est > 0:
+                item["estBytes"] = est + best_audio_size
+
+    if top_bytes <= 0:
+        if sorted_raw and sorted_raw[0]["estBytes"] > 0:
+            top_bytes = sorted_raw[0]["estBytes"]
+        elif duration > 0:
+            h_hint = min(int(data.get("width") or 0), int(data.get("height") or 0)) if data.get("width") and data.get("height") else int(data.get("height") or 720)
+            top_bytes = _fallback_video_bytes(h_hint or 720, duration, int(data.get("fps") or 30)) + best_audio_size
+
     sorted_heights = [
-        {k: v for k, v in item.items() if k != "_exact"}
-        for item in sorted(heights.values(), key=lambda x: x["height"], reverse=True)[:8]
+        {k: v for k, v in item.items() if k not in ("_exact", "_fps", "_url", "_hasAudio")}
+        for item in sorted_raw
     ]
-    top_bytes = sorted_heights[0]["estBytes"] if sorted_heights else _estimate_format_bytes(data, duration)
     quality_options = [
         {"id": "best", "label": "Best Available", "height": 9999, "estBytes": top_bytes},
         *sorted_heights,
@@ -524,7 +634,7 @@ def inspect_url(
         "bestAudioBytes": best_audio_size,
         "isPlaylist": False,
         "hasPlaylist": has_playlist_context(clean),
-        "_previewStream": _pick_preview_stream(data),
+        "_previewStream": preview_stream,
     }
 
 
@@ -593,11 +703,13 @@ def build_download_args(
                 args.append("--add-metadata")
     elif adv:
         container = str(adv.get("container") or "mp4").lower().strip()
-        if container not in ("mp4", "mkv", "webm", "mov", "avi", "flv"):
+        is_anim_adv = container in ("gif", "webp")
+        if container not in ("mp4", "mkv", "webm", "mov", "avi", "flv", "gif", "webp"):
             container = "mp4"
+        merge_container = "mp4" if is_anim_adv else container
         codec = str(adv.get("videoCodec") or "auto").lower().strip()
-        max_h = int(adv.get("maxHeight") or 0)
-        max_fps = int(adv.get("maxFps") or 0)
+        max_h = _safe_int(adv.get("maxHeight"), default=0, lo=0, hi=4320)
+        max_fps = _safe_int(adv.get("maxFps"), default=0, lo=0, hi=240)
 
         # Resolve optional res:N selector from Quality dropdown when maxHeight is Auto
         res_cap = max_h
@@ -606,18 +718,22 @@ def build_download_args(
                 res_cap = max(0, int(format_selector.split(":", 1)[1]))
             except ValueError:
                 res_cap = 0
+        if is_anim_adv and res_cap <= 0:
+            res_cap = 720
 
-        fps_f = f"[fps<={max_fps}]" if max_fps > 0 else ""
+        fps_f = f"[fps<={max_fps}]" if (max_fps > 0 and not is_anim_adv) else ""
         codec_variants: dict[str, list[str]] = {
             "h264": ["[vcodec^=avc1]"],
             "h265": ["[vcodec^=hev1]", "[vcodec^=hvc1]", "[vcodec^=hevc]"],
             "vp9": ["[vcodec^=vp09]", "[vcodec^=vp9]"],
             "av1": ["[vcodec^=av01]"],
         }
-        variants = codec_variants.get(codec, [])
+        variants = [] if is_anim_adv else codec_variants.get(codec, [])
         best_a = "bestaudio[format_id!*=drc]"
 
-        if format_selector and format_selector != "best" and not format_selector.startswith("res:") and res_cap == 0 and not variants and not fps_f:
+        if is_anim_adv:
+            fmt = "bestvideo[vcodec^=avc1]/bestvideo/b"
+        elif format_selector and format_selector != "best" and not format_selector.startswith("res:") and res_cap == 0 and not variants and not fps_f:
             fmt = format_selector
         elif variants:
             parts = [f"bestvideo{fps_f}{v}+{best_a}" for v in variants]
@@ -629,11 +745,12 @@ def build_download_args(
         else:
             fmt = f"bestvideo+{best_a}/bestvideo+bestaudio/bv*+ba/b"
 
-        # Orientation-independent resolution cap (res = shorter side: works for 16:9 and 9:16 Shorts/Reels)
-        sort_parts = [f"res:{res_cap}" if res_cap > 0 else "res"]
-        sort_parts.append(f"fps:{max_fps}" if max_fps > 0 else "fps")
+        # Keep lang first so YouTube original audio beats higher-bitrate AI auto-dubs;
+        # res = shorter side (orientation-independent for 16:9 and 9:16 Shorts/Reels)
+        sort_parts = ["lang", f"res:{res_cap}" if res_cap > 0 else "res"]
+        sort_parts.append(f"fps:{max_fps}" if (max_fps > 0 and not is_anim_adv) else "fps")
         sort_parts.extend(["vbr", "abr"])
-        args.extend(["-S", ",".join(sort_parts), "-f", fmt, "--merge-output-format", container])
+        args.extend(["-S", ",".join(sort_parts), "-f", fmt, "--merge-output-format", merge_container])
     elif preset == "audio_mp3":
         args.extend([
             "-f", "bestaudio/best",
@@ -657,14 +774,18 @@ def build_download_args(
             "-x",
             "--audio-format", "wav",
         ])
-    elif preset in ("discord_10", "discord_25"):
+    elif preset in ("gif", "webp"):
+        cap_res = 720
+        fmt = "bestvideo[vcodec^=avc1]/bestvideo/b"
+        args.extend(["-S", f"res:{cap_res},fps,vbr", "-f", fmt, "--merge-output-format", "mp4"])
+    elif preset in ("discord_10", "discord_20", "discord_25", "discord_50"):
         cap_res = 720 if preset == "discord_10" else 1080
         fmt = (
             "bestvideo[vcodec^=avc1]+bestaudio[format_id!*=drc][ext=m4a]/"
             "bestvideo[vcodec^=avc1]+bestaudio[format_id!*=drc]/"
             "bestvideo+bestaudio[format_id!*=drc]/bestvideo+bestaudio/b"
         )
-        args.extend(["-S", f"res:{cap_res},fps,vbr,abr", "-f", fmt, "--merge-output-format", "mp4"])
+        args.extend(["-S", f"lang,res:{cap_res},fps,vbr,abr", "-f", fmt, "--merge-output-format", "mp4"])
     else:
         res_cap = 0
         if format_selector and format_selector.startswith("res:"):
@@ -676,14 +797,14 @@ def build_download_args(
             fmt = format_selector
         else:
             fmt = "bestvideo+bestaudio[format_id!*=drc]/bestvideo+bestaudio/bv*+ba/b"
-        sort_spec = f"res:{res_cap},fps,vbr,abr" if res_cap > 0 else "res,fps,vbr,abr"
+        sort_spec = f"lang,res:{res_cap},fps,vbr,abr" if res_cap > 0 else "lang,res,fps,vbr,abr"
         args.extend(["-S", sort_spec, "-f", fmt, "--merge-output-format", "mp4"])
 
     if strip_metadata:
         args.extend(["--postprocessor-args", "ffmpeg_o:-map_metadata -1"])
 
-    s = trim_start.strip()
-    e = trim_end.strip()
+    s = trim_start.strip().replace(",", ".")
+    e = trim_end.strip().replace(",", ".")
     if s or e:
         start_val = s or "0:00"
         end_val = e or "inf"
@@ -693,10 +814,14 @@ def build_download_args(
         args.extend(["--sponsorblock-remove", "sponsor,selfpromo,interaction"])
 
     is_audio_only = bool((adv and adv.get("mediaKind") == "audio") or (not adv and preset.startswith("audio_")))
-    if subtitles and not is_audio_only:
+    is_anim = bool(
+        (adv and adv.get("mediaKind") != "audio" and str(adv.get("container") or "").lower() in ("gif", "webp"))
+        or (not adv and preset in ("gif", "webp"))
+    )
+    if subtitles and not is_audio_only and not is_anim:
         args.extend(["--write-subs", "--write-auto-subs", "--sub-langs", "en,pl", "--embed-subs"])
 
-    args.append(url.strip())
+    args.extend(["--", url.strip()])
     return args
 
 
@@ -818,6 +943,14 @@ def run_grab_job(
     advanced: dict[str, Any] | None = None,
 ) -> list[str]:
     """Execute a fast Grab download job (video/audio via yt-dlp OR direct image/gallery fallback)."""
+    adv_enabled = isinstance(advanced, dict) and bool(advanced.get("enabled"))
+    adv_container = str((advanced or {}).get("container") or "mp4").lower().strip()
+    anim_target = ""
+    if adv_enabled and (advanced or {}).get("mediaKind") != "audio" and adv_container in ("gif", "webp"):
+        anim_target = adv_container
+    elif (not adv_enabled) and preset in ("gif", "webp"):
+        anim_target = preset
+
     if is_direct_image_url(url):
         return download_image_grab_job(
             ctx,
@@ -826,6 +959,7 @@ def run_grab_job(
             output_dir=output_dir,
             temp_root=temp_root,
             overwrite=overwrite,
+            target_format=anim_target,
         )
 
     validate_trim_range(trim_start, trim_end)
@@ -841,9 +975,8 @@ def run_grab_job(
         if e_sec > s_sec:
             trim_duration = e_sec - s_sec
 
-    adv_enabled = isinstance(advanced, dict) and bool(advanced.get("enabled"))
-    is_discord = (not adv_enabled) and preset in ("discord_10", "discord_25")
-    dl_cap = 55.0 if is_discord else 95.0
+    is_discord = (not adv_enabled) and preset in ("discord_10", "discord_20", "discord_25", "discord_50")
+    dl_cap = 55.0 if (is_discord or anim_target) else 95.0
 
     with tempfile.TemporaryDirectory(dir=str(temp_root), prefix="grab_") as staging:
         stage_dir = Path(staging)
@@ -914,6 +1047,7 @@ def run_grab_job(
                         output_dir=output_dir,
                         temp_root=temp_root,
                         overwrite=overwrite,
+                        target_format=anim_target,
                     )
                 except Exception:
                     pass
@@ -944,13 +1078,41 @@ def run_grab_job(
         primary_file = max(produced, key=lambda p: p.stat().st_size)
         final_name = sanitize_filename(f"{safe_title}{primary_file.suffix}")
 
-        if is_discord:
+        if anim_target:
+            if not ffmpeg_exe or not ffmpeg_exe.is_file():
+                raise RuntimeError(f"FFmpeg is required for {anim_target.upper()} conversion")
+            anim_fps = _safe_int((advanced or {}).get("maxFps"), default=0, lo=0, hi=30) if adv_enabled else 15
+            if anim_fps <= 0:
+                anim_fps = 15
+            anim_max_h = _safe_int((advanced or {}).get("maxHeight"), default=0, lo=0, hi=1080) if adv_enabled else 0
+            converted = stage_dir / f"animated.{anim_target}"
+            convert_video_to_animated(
+                ffmpeg_exe=ffmpeg_exe,
+                ffprobe_exe=ffprobe_exe,
+                input_path=primary_file,
+                output_path=converted,
+                target_format=anim_target,
+                fps=anim_fps,
+                max_height=anim_max_h,
+                strip_metadata=strip_metadata,
+                ctx=ctx,
+                progress_base=dl_cap,
+            )
+            primary_file = converted
+            final_name = sanitize_filename(f"{safe_title}.{anim_target}")
+        elif is_discord:
             if not ffmpeg_exe or not ffmpeg_exe.is_file():
                 raise RuntimeError("FFmpeg is required for Discord target-size compression")
-            target_mb = 9.5 if preset == "discord_10" else 24.0
+            discord_map = {
+                "discord_10": (9.5, 10),
+                "discord_20": (19.0, 20),
+                "discord_25": (24.0, 25),
+                "discord_50": (48.0, 50),
+            }
+            target_mb, label_mb = discord_map.get(preset, (9.5, 10))
             ctx.update(
                 progress=dl_cap,
-                stage=f"Compressing for Discord ({int(round(target_mb + 0.5))} MB)...",
+                stage=f"Compressing for Discord ({label_mb} MB)...",
                 speed="",
                 eta="",
             )
@@ -967,7 +1129,7 @@ def run_grab_job(
                 progress_base=dl_cap,
             )
             primary_file = compressed
-            final_name = sanitize_filename(f"{safe_title}_discord{int(round(target_mb + 0.5))}mb.mp4")
+            final_name = sanitize_filename(f"{safe_title}_discord{label_mb}mb.mp4")
 
         final_dst = safe_move(
             primary_file,

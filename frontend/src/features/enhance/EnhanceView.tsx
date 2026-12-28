@@ -154,7 +154,7 @@ export function EnhanceView({
 
   useEffect(() => {
     void loadModels();
-  }, [modelsRefreshKey]);
+  }, [modelsRefreshKey, isActive]);
 
   // Automatically load completed Enhance result into the A/B preview stage
   useEffect(() => {

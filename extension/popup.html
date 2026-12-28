@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en" data-theme="crimson-wheat">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WolfMedia Companion</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="wolf-shell">
+      <header class="topbar">
+        <div class="brand">
+          <img id="brandIcon" class="brand-icon" src="icons/crimson-48.png" alt="WolfMedia" />
+          <span class="brand-title">WolfMedia</span>
+          <span id="statusPill" class="status-pill">
+            <span class="status-dot"></span>
+            <span id="statusText">Checking</span>
+          </span>
+        </div>
+
+        <div class="topbar-controls">
+          <div class="theme-dots" role="group" aria-label="Theme">
+            <button type="button" class="theme-dot" data-theme-opt="crimson-wheat" title="Crimson Harvest"></button>
+            <button type="button" class="theme-dot" data-theme-opt="wms-amber" title="WMS Amber"></button>
+            <button type="button" class="theme-dot" data-theme-opt="midnight-violet" title="Midnight Violet"></button>
+          </div>
+          <button type="button" id="langBtn" class="lang-btn">EN</button>
+          <button type="button" id="settingsBtn" class="icon-btn" title="Settings">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <main class="body-scroll">
+        <div id="toastBar" class="notice-bar hidden"></div>
+
+        <!-- Settings & Pairing View -->
+        <section id="settingsView" class="wolf-card hidden" style="display: flex; flex-direction: column; gap: 10px;">
+          <div class="section-label" id="lblSettingsTitle">Pairing & Preferences</div>
+
+          <div class="field-group">
+            <label class="field-label" for="tokenInput" id="lblToken">Pairing Token</label>
+            <input id="tokenInput" class="wolf-input font-tech" type="password" autocomplete="off" spellcheck="false" />
+            <p class="hint-text" id="lblTokenHint"></p>
+          </div>
+
+          <div class="field-group">
+            <span class="field-label" id="lblDefaultAction">Default Action</span>
+            <div class="wolf-segmented">
+              <button type="button" id="segInspector" class="seg-btn" data-action-opt="inspect">Inspector</button>
+              <button type="button" id="segQueue" class="seg-btn" data-action-opt="queue">Direct Queue</button>
+            </div>
+          </div>
+
+          <label class="check-row">
+            <input type="checkbox" id="syncThemeChk" />
+            <span id="lblSyncTheme">Sync theme with desktop app</span>
+          </label>
+
+          <label class="check-row">
+            <input type="checkbox" id="autoBatchChk" />
+            <span id="lblAutoBatch">Auto-append links to Batch in Inspector</span>
+          </label>
+
+          <div class="settings-actions">
+            <button type="button" id="cancelSettingsBtn" class="wolf-btn-secondary btn-sm">Cancel</button>
+            <button type="button" id="saveSettingsBtn" class="wolf-btn-primary btn-sm">Save & Connect</button>
+          </div>
+        </section>
+
+        <!-- Main Companion View -->
+        <div id="mainView" style="display: flex; flex-direction: column; gap: 11px;">
+          <div id="authWarnBar" class="notice-bar is-error hidden"></div>
+          <div id="offlineNoticeBar" class="notice-bar is-gold hidden"></div>
+
+          <section class="wolf-card url-card">
+            <div class="section-label" id="lblActiveLink">Target Link</div>
+            <div id="tabTitleEl" class="url-title hidden"></div>
+            <div class="url-row">
+              <input id="urlInput" class="wolf-input font-tech" type="url" spellcheck="false" />
+              <button type="button" id="resetTabBtn" class="icon-btn" title="Use current tab URL">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+                  <path d="M3 3v5h5"></path>
+                </svg>
+              </button>
+            </div>
+          </section>
+
+          <section id="formatSection" style="display: flex; flex-direction: column; gap: 6px;">
+            <div class="section-label" id="lblFormat">Format</div>
+            <div id="simplePresetGrid" class="preset-grid"></div>
+          </section>
+
+          <section id="customPresetSection" class="hidden" style="display: flex; flex-direction: column; gap: 6px;">
+            <div class="section-label" id="lblMyPresets">My Presets</div>
+            <div id="customPresetList" class="custom-preset-list"></div>
+          </section>
+
+          <!-- Online Action Buttons -->
+          <div id="onlineActions" class="action-row">
+            <button type="button" id="inspectBtn" class="wolf-btn-secondary">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="7"></circle>
+                <path d="m21 21-4.3-4.3"></path>
+              </svg>
+              <span id="lblSendInspect">Send to Inspector</span>
+            </button>
+            <button type="button" id="queueBtn" class="wolf-btn-primary">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              <span id="lblDownloadQueue">Download to Queue</span>
+            </button>
+            <button type="button" id="stashQuickBtn" class="wolf-btn-secondary btn-icon-only" title="Save to offline stash">
+              <svg class="gold-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+              </svg>
+            </button>
+          </div>
+
+          <!-- Offline Action Button -->
+          <div id="offlineActions" class="action-row-single hidden">
+            <button type="button" id="stashMainBtn" class="wolf-btn-primary">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path>
+              </svg>
+              <span id="lblSaveStash">Save to Offline Stash</span>
+            </button>
+          </div>
+
+          <!-- Offline Stash Panel -->
+          <section id="stashSection" style="display: flex; flex-direction: column; gap: 7px;">
+            <div class="section-label">
+              <span id="lblStashSection">Offline Stash</span>
+              <span id="stashCountBadge" class="section-count">0</span>
+            </div>
+
+            <div id="stashEmptyText" class="hint-text">No stashed links.</div>
+            <div id="stashList" class="stash-list hidden"></div>
+
+            <div id="stashFooter" class="stash-footer hidden">
+              <button type="button" id="syncAllBtn" class="wolf-btn-primary btn-sm hidden">Sync all</button>
+              <div class="stash-footer-right">
+                <button type="button" id="exportStashBtn" class="wolf-btn-secondary btn-sm">Export .wmqueue.json</button>
+                <button type="button" id="clearStashBtn" class="wolf-btn-secondary btn-sm">Clear</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <footer class="footer">
+        <span id="footerText">Created by Minekcio</span>
+      </footer>
+    </div>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

@@ -34,6 +34,7 @@ set "MSG_MODE_PROMPT=Wybierz 1 lub 2 [domyslnie 1]: "
 set "MSG_INVALID=Nieprawidlowy wybor."
 set "MSG_ERR_SCRIPT=BLAD: Brak pliku scripts\Build_EXE.bat!"
 set "MSG_CLEAN_PROMPT=Usunac pliki zrodlowe po zbudowaniu i zostawic tylko folder WolfMedia? [T/N, domyslnie T]: "
+set "MSG_GIT_KEEP=[Git] Wykryto folder .git - pomijam pytanie o usuwanie i zachowuje pliki zrodlowe."
 set "MSG_CLEANING=Sprzatanie plikow zrodlowych - zostaje tylko gotowy folder WolfMedia..."
 set "MSG_DONE=GOTOWE! Zbudowano czysta aplikacje WolfMedia:"
 goto SHOW_MENU
@@ -48,6 +49,7 @@ set "MSG_MODE_PROMPT=Choose 1 or 2 [default 1]: "
 set "MSG_INVALID=Invalid choice."
 set "MSG_ERR_SCRIPT=ERROR: Missing scripts\Build_EXE.bat!"
 set "MSG_CLEAN_PROMPT=Clean up source files after build and keep only the WolfMedia folder? [Y/N, default Y]: "
+set "MSG_GIT_KEEP=[Git] Detected .git repository - skipping cleanup prompt and keeping source files."
 set "MSG_CLEANING=Cleaning up source files - keeping only the ready WolfMedia folder..."
 set "MSG_DONE=DONE! Built clean WolfMedia application:"
 goto SHOW_MENU
@@ -72,7 +74,11 @@ if not "%BUILD_MODE%"=="1" if not "%BUILD_MODE%"=="2" (
 echo.
 
 set "CLEAN_AFTER_BUILD=0"
-if exist "%ROOT_DIR%\.git" goto AFTER_CLEAN_PROMPT
+if exist "%ROOT_DIR%\.git" (
+    echo %MSG_GIT_KEEP%
+    echo.
+    goto AFTER_CLEAN_PROMPT
+)
 
 set "CLEAN_AFTER_BUILD=1"
 set "CLEAN_CHOICE=Y"
@@ -120,7 +126,7 @@ exit /b 0
 :CLEAN_EXTRACTED_SOURCES
 if exist "%ROOT_DIR%\.git" exit /b 0
 echo %MSG_CLEANING%
-for %%D in (backend frontend assets scripts tests docs .github .venv_wolfmedia .pytest_cache .ruff_cache build dist) do (
+for %%D in (backend frontend extension assets scripts tests docs .github .venv_wolfmedia .pytest_cache .ruff_cache build dist) do (
     if exist "%ROOT_DIR%\%%D" rmdir /S /Q "%ROOT_DIR%\%%D" 2>nul
 )
 for %%F in (.gitignore .gitattributes README.md ROADMAP.md LICENSE THIRD-PARTY-LICENSES.md pyproject.toml WolfMedia.py) do (

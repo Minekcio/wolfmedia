@@ -5,9 +5,12 @@ interface TrimRangeSliderProps {
   duration: number;
   startText: string;
   endText: string;
+  trimAction?: "keep" | "remove";
   playheadSec?: number;
   disabled?: boolean;
   clipLabel?: string;
+  removeLabel?: string;
+  outputLabel?: string;
   onChangeStart: (ts: string, sec: number) => void;
   onChangeEnd: (ts: string, sec: number) => void;
   onSeekPlayhead?: (sec: number) => void;
@@ -37,9 +40,12 @@ export function TrimRangeSlider({
   duration,
   startText,
   endText,
+  trimAction = "keep",
   playheadSec,
   disabled = false,
-  clipLabel = "Clip",
+  clipLabel = "Keep",
+  removeLabel = "Cut out",
+  outputLabel = "Output",
   onChangeStart,
   onChangeEnd,
   onSeekPlayhead,
@@ -124,6 +130,8 @@ export function TrimRangeSlider({
   };
 
   const clipLen = Math.max(0, endSec - startSec);
+  const isRemove = trimAction === "remove";
+  const outputLen = isRemove ? Math.max(0, duration - clipLen) : clipLen;
 
   return (
     <div className={`space-y-1.5 select-none ${disabled ? "opacity-45" : ""}`}>
@@ -136,10 +144,31 @@ export function TrimRangeSlider({
           }`}
         >
           <div className="w-full h-[6px] rounded-full bg-white/[0.1] border border-white/[0.06] overflow-hidden relative">
-            <div
-              style={{ left: `${startPct}%`, width: `${Math.max(0.4, endPct - startPct)}%` }}
-              className="absolute inset-y-0 bg-gradient-to-r from-[var(--wm-accent)] to-[var(--wm-gold)]"
-            />
+            {isRemove ? (
+              <>
+                {startPct > 0.2 && (
+                  <div
+                    style={{ left: "0%", width: `${startPct}%` }}
+                    className="absolute inset-y-0 bg-gradient-to-r from-[var(--wm-accent)] to-[var(--wm-gold)]"
+                  />
+                )}
+                <div
+                  style={{ left: `${startPct}%`, width: `${Math.max(0.4, endPct - startPct)}%` }}
+                  className="absolute inset-y-0 bg-rose-500/45"
+                />
+                {endPct < 99.8 && (
+                  <div
+                    style={{ left: `${endPct}%`, width: `${Math.max(0, 100 - endPct)}%` }}
+                    className="absolute inset-y-0 bg-gradient-to-r from-[var(--wm-gold)] to-[var(--wm-accent)]"
+                  />
+                )}
+              </>
+            ) : (
+              <div
+                style={{ left: `${startPct}%`, width: `${Math.max(0.4, endPct - startPct)}%` }}
+                className="absolute inset-y-0 bg-gradient-to-r from-[var(--wm-accent)] to-[var(--wm-gold)]"
+              />
+            )}
           </div>
 
           {playheadPct !== null && (
@@ -173,8 +202,10 @@ export function TrimRangeSlider({
 
       <div className="font-tech flex items-center justify-between text-[10.5px] text-[var(--wm-text-dim)]">
         <span className="text-[var(--wm-text-muted)]">{formatTrimTimestamp(startSec)}</span>
-        <span className="text-[var(--wm-gold)]">
-          {clipLabel}: {formatTrimTimestamp(clipLen)} / {formatTrimTimestamp(duration)}
+        <span className={isRemove ? "text-rose-300" : "text-[var(--wm-gold)]"}>
+          {isRemove
+            ? `${removeLabel}: ${formatTrimTimestamp(clipLen)} · ${outputLabel}: ${formatTrimTimestamp(outputLen)}`
+            : `${clipLabel}: ${formatTrimTimestamp(clipLen)} / ${formatTrimTimestamp(duration)}`}
         </span>
         <span className="text-[var(--wm-text-muted)]">{formatTrimTimestamp(endSec)}</span>
       </div>

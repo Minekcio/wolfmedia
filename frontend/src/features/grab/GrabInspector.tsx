@@ -3,6 +3,7 @@ import {
   Scissors,
   Cookie,
   Film,
+  Image as ImageIcon,
   Music,
   Sparkles,
   FolderOpen,
@@ -24,8 +25,11 @@ import type {
 
 const PRESETS = [
   { id: "best", labelKey: "presetBest", icon: Film },
+  { id: "gif", labelKey: "presetGif", icon: ImageIcon },
+  { id: "webp", labelKey: "presetWebp", icon: ImageIcon },
   { id: "discord_10", labelKey: "presetDiscord10", icon: Sparkles },
-  { id: "discord_25", labelKey: "presetDiscord25", icon: Sparkles },
+  { id: "discord_20", labelKey: "presetDiscord20", icon: Sparkles },
+  { id: "discord_50", labelKey: "presetDiscord50", icon: Sparkles },
   { id: "audio_mp3", labelKey: "presetMp3", icon: Music },
   { id: "audio_flac", labelKey: "presetFlac", icon: Music },
   { id: "audio_wav", labelKey: "presetWav", icon: Music },
@@ -112,7 +116,9 @@ export function GrabInspector({
 
   const selectedBrowserInfo = browsers.find((b) => b.id === cookiesBrowser);
   const showTileSizes = Boolean(activeInfo && activeInfo.mediaType !== "image");
+  const isImageSource = Boolean(activeInfo && activeInfo.mediaType === "image");
   const isLosslessAudio = advanced.audioFormat === "flac" || advanced.audioFormat === "wav";
+  const isAnimContainer = advanced.container === "gif" || advanced.container === "webp";
 
   const gridCustomPresets = customPresets.slice(0, MAX_CUSTOM_GRID_PRESETS);
   const overflowCustomPresets = customPresets.slice(MAX_CUSTOM_GRID_PRESETS);
@@ -167,7 +173,9 @@ export function GrabInspector({
             {PRESETS.map((card) => {
               const Icon = card.icon;
               const selected = !activeCustomPresetId && preset === card.id;
-              const tileEst = showTileSizes
+              const shouldEstTile =
+                showTileSizes || (isImageSource && (card.id === "gif" || card.id === "webp"));
+              const tileEst = shouldEstTile
                 ? estimateDownloadSize({
                     info: activeInfo,
                     preset: card.id,
@@ -252,6 +260,8 @@ export function GrabInspector({
                       { value: "mov", label: "MOV" },
                       { value: "avi", label: "AVI" },
                       { value: "flv", label: "FLV" },
+                      { value: "gif", label: "GIF" },
+                      { value: "webp", label: "WebP" },
                     ]}
                   />
                 </div>
@@ -261,20 +271,33 @@ export function GrabInspector({
                   </label>
                   <ThemedSelect
                     compact
-                    value={advanced.videoCodec}
+                    disabled={isAnimContainer}
+                    value={isAnimContainer ? "auto" : advanced.videoCodec}
                     onChange={(val) =>
                       onChangeAdvanced({
                         ...advanced,
                         videoCodec: val as GrabAdvancedOptions["videoCodec"],
                       })
                     }
-                    options={[
-                      { value: "auto", label: t.grab.advCodecAuto },
-                      { value: "h264", label: "H.264 (AVC)" },
-                      { value: "h265", label: "H.265 (HEVC)" },
-                      { value: "vp9", label: "VP9" },
-                      { value: "av1", label: "AV1" },
-                    ]}
+                    options={
+                      isAnimContainer
+                        ? [
+                            {
+                              value: "auto",
+                              label:
+                                advanced.container === "gif"
+                                  ? t.grab.advCodecGif
+                                  : t.grab.advCodecWebp,
+                            },
+                          ]
+                        : [
+                            { value: "auto", label: t.grab.advCodecAuto },
+                            { value: "h264", label: "H.264 (AVC)" },
+                            { value: "h265", label: "H.265 (HEVC)" },
+                            { value: "vp9", label: "VP9" },
+                            { value: "av1", label: "AV1" },
+                          ]
+                    }
                   />
                 </div>
                 <div>
@@ -287,14 +310,24 @@ export function GrabInspector({
                     onChange={(val) =>
                       onChangeAdvanced({ ...advanced, maxHeight: Number(val) || 0 })
                     }
-                    options={[
-                      { value: "0", label: t.grab.advResAuto },
-                      { value: "2160", label: "2160p (4K)" },
-                      { value: "1440", label: "1440p (2K)" },
-                      { value: "1080", label: "1080p" },
-                      { value: "720", label: "720p" },
-                      { value: "480", label: "480p" },
-                    ]}
+                    options={
+                      isAnimContainer
+                        ? [
+                            { value: "0", label: advanced.container === "gif" ? "Auto (540px)" : "Auto (720px)" },
+                            { value: "1080", label: "1080p" },
+                            { value: "720", label: "720p" },
+                            { value: "480", label: "480p" },
+                            { value: "360", label: "360p" },
+                          ]
+                        : [
+                            { value: "0", label: t.grab.advResAuto },
+                            { value: "2160", label: "2160p (4K)" },
+                            { value: "1440", label: "1440p (2K)" },
+                            { value: "1080", label: "1080p" },
+                            { value: "720", label: "720p" },
+                            { value: "480", label: "480p" },
+                          ]
+                    }
                   />
                 </div>
                 <div>
@@ -305,13 +338,24 @@ export function GrabInspector({
                     compact
                     value={String(advanced.maxFps)}
                     onChange={(val) => onChangeAdvanced({ ...advanced, maxFps: Number(val) || 0 })}
-                    options={[
-                      { value: "0", label: t.grab.advFpsAuto },
-                      { value: "60", label: "60 fps" },
-                      { value: "48", label: "48 fps" },
-                      { value: "30", label: "30 fps" },
-                      { value: "24", label: "24 fps (Cinema)" },
-                    ]}
+                    options={
+                      isAnimContainer
+                        ? [
+                            { value: "0", label: t.grab.advFpsAutoAnim },
+                            { value: "30", label: "30 fps" },
+                            { value: "24", label: "24 fps" },
+                            { value: "15", label: "15 fps" },
+                            { value: "12", label: "12 fps" },
+                            { value: "10", label: "10 fps" },
+                          ]
+                        : [
+                            { value: "0", label: t.grab.advFpsAuto },
+                            { value: "60", label: "60 fps" },
+                            { value: "48", label: "48 fps" },
+                            { value: "30", label: "30 fps" },
+                            { value: "24", label: "24 fps" },
+                          ]
+                    }
                   />
                 </div>
               </div>

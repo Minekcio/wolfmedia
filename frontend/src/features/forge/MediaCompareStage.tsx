@@ -99,11 +99,18 @@ function summarizeOptions(
   } else if (opts.mode === "gif") {
     parts.push(`GIF ${opts.gifFps}fps ${opts.gifWidth}px`);
   } else {
-    parts.push(opts.lossless ? "Trim (Copy)" : "Trim MP4");
+    parts.push(
+      opts.trimAction === "remove"
+        ? "Cut out"
+        : opts.lossless
+          ? "Trim (Copy)"
+          : "Trim (Exact)",
+    );
   }
 
   if (opts.trimStart?.trim() || opts.trimEnd?.trim()) {
-    parts.push(`Trim ${opts.trimStart.trim() || "0:00"}–${opts.trimEnd.trim() || "end"}`);
+    const verb = opts.mode === "trim" && opts.trimAction === "remove" ? "Cut" : "Trim";
+    parts.push(`${verb} ${opts.trimStart.trim() || "0:00"}-${opts.trimEnd.trim() || "end"}`);
   }
   if (opts.volumeDb && Math.abs(opts.volumeDb) >= 0.1) {
     parts.push(`${opts.volumeDb > 0 ? "+" : ""}${opts.volumeDb} dB`);
@@ -294,7 +301,12 @@ export function MediaCompareStage({
         slotIndex: chosenIdx,
         label: `${t.forge.convertedSlotLabel} (${SLOT_LETTERS[chosenIdx]})`,
         summary: summarizeOptions(opts, file.kind === "audio", prev.appliedBitrate),
-        trimStartSec: opts.trimStart.trim() ? (parseTimestampSeconds(opts.trimStart) ?? 0) : 0,
+        trimStartSec:
+          opts.mode === "trim" && opts.trimAction === "remove"
+            ? (!opts.trimStart.trim() && opts.trimEnd.trim() ? (parseTimestampSeconds(opts.trimEnd) ?? 0) : 0)
+            : opts.trimStart.trim()
+              ? (parseTimestampSeconds(opts.trimStart) ?? 0)
+              : 0,
         speed: opts.speed ?? 1,
         options: { ...opts },
         preview: prev,
@@ -667,7 +679,14 @@ export function MediaCompareStage({
         slotIndex: slotIdx,
         label: `${t.forge.compareVariant} ${SLOT_LETTERS[slotIdx]}`,
         summary: summarizeOptions(snapshotOpts, file.kind === "audio", preview.appliedBitrate),
-        trimStartSec: snapshotOpts.trimStart.trim() ? (parseTimestampSeconds(snapshotOpts.trimStart) ?? 0) : 0,
+        trimStartSec:
+          snapshotOpts.mode === "trim" && snapshotOpts.trimAction === "remove"
+            ? (!snapshotOpts.trimStart.trim() && snapshotOpts.trimEnd.trim()
+                ? (parseTimestampSeconds(snapshotOpts.trimEnd) ?? 0)
+                : 0)
+            : snapshotOpts.trimStart.trim()
+              ? (parseTimestampSeconds(snapshotOpts.trimStart) ?? 0)
+              : 0,
         speed: snapshotOpts.speed ?? 1,
         options: snapshotOpts,
         preview,
@@ -809,7 +828,23 @@ export function MediaCompareStage({
   };
 
   const hasTrim = Boolean(vidOpts.trimStart.trim() || vidOpts.trimEnd.trim());
+  const activeTrimAction: "keep" | "remove" =
+    vidOpts.mode === "trim" && vidOpts.trimAction === "remove" ? "remove" : "keep";
   const readySlotCount = slots.filter(Boolean).length;
+
+  const setSmartTrimStart = (pos: number) => {
+    const nextStart = pos <= 0.02 ? "" : formatTrimTimestamp(pos);
+    const curEndSec = vidOpts.trimEnd.trim() ? parseTimestampSeconds(vidOpts.trimEnd) : null;
+    const nextEnd = curEndSec !== null && pos >= curEndSec - 0.04 ? "" : vidOpts.trimEnd;
+    onChangeTrim(nextStart, nextEnd);
+  };
+
+  const setSmartTrimEnd = (pos: number) => {
+    const nextEnd = pos >= duration - 0.02 ? "" : formatTrimTimestamp(pos);
+    const curStartSec = vidOpts.trimStart.trim() ? parseTimestampSeconds(vidOpts.trimStart) : null;
+    const nextStart = curStartSec !== null && pos <= curStartSec + 0.04 ? "" : vidOpts.trimStart;
+    onChangeTrim(nextStart, nextEnd);
+  };
 
   const renderSlotTargetBar = () => (
     <div className="space-y-2 shrink-0">
@@ -987,8 +1022,11 @@ export function MediaCompareStage({
                 duration={duration}
                 startText={vidOpts.trimStart}
                 endText={vidOpts.trimEnd}
+                trimAction={activeTrimAction}
                 playheadSec={trackStates.orig.time}
                 clipLabel={t.forge.trimClipLen}
+                removeLabel={t.forge.trimCutOutLabel}
+                outputLabel={t.forge.trimOutputLabel}
                 onChangeStart={(ts) => onChangeTrim(ts, vidOpts.trimEnd)}
                 onChangeEnd={(ts) => onChangeTrim(vidOpts.trimStart, ts)}
                 onSeekPlayhead={(sec) => seekAudioTrack("orig", sec)}
@@ -1015,12 +1053,7 @@ export function MediaCompareStage({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() =>
-                      onChangeTrim(
-                        playheadNow <= 0.02 ? "" : formatTrimTimestamp(playheadNow),
-                        vidOpts.trimEnd,
-                      )
-                    }
+                    onClick={() => setSmartTrimStart(playheadNow)}
                     className="h-6 px-2 rounded-[4px] wolf-btn-secondary text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Scissors className="w-3 h-3 text-[var(--wm-gold)]" />
@@ -1028,12 +1061,7 @@ export function MediaCompareStage({
                   </button>
                   <button
                     type="button"
-                    onClick={() =>
-                      onChangeTrim(
-                        vidOpts.trimStart,
-                        playheadNow >= duration - 0.02 ? "" : formatTrimTimestamp(playheadNow),
-                      )
-                    }
+                    onClick={() => setSmartTrimEnd(playheadNow)}
                     className="h-6 px-2 rounded-[4px] wolf-btn-secondary text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
                   >
                     <Scissors className="w-3 h-3 text-[var(--wm-gold)]" />
@@ -1651,36 +1679,34 @@ export function MediaCompareStage({
                 duration={duration}
                 startText={vidOpts.trimStart}
                 endText={vidOpts.trimEnd}
+                trimAction={activeTrimAction}
                 playheadSec={trimPlayheadSec}
                 clipLabel={t.forge.trimClipLen}
+                removeLabel={t.forge.trimCutOutLabel}
+                outputLabel={t.forge.trimOutputLabel}
                 onChangeStart={(ts) => onChangeTrim(ts, vidOpts.trimEnd)}
                 onChangeEnd={(ts) => onChangeTrim(vidOpts.trimStart, ts)}
                 onSeekPlayhead={(sec) => {
                   if (activeVideoKey === "orig") {
                     seekActiveVideoMedia(sec);
-                  } else if (activeSlotObj && activeSlotObj.preview.format !== "gif") {
-                    // Stay on Converted / Variant clip and map timeline click to its local time
-                    const localSec = (sec - activeSlotObj.trimStartSec) / (activeSlotObj.speed || 1);
-                    seekActiveVideoMedia(localSec);
+                  } else {
+                    // Clicking anywhere on the full source trim bar switches cleanly to Original at that exact timestamp
+                    switchVideoKey("orig", sec);
                   }
                 }}
                 onScrubPreview={(sec) => {
-                  // Scrub the active clip directly (stay on Converted/Variant instead of hijacking back to Original)
-                  if (activeVideoKey === "orig") {
-                    if (videoRef.current) {
-                      videoRef.current.pause();
-                      videoRef.current.currentTime = sec;
-                    }
-                    videoPosByKeyRef.current.orig = sec;
-                    setVideoPlaying(false);
-                    setVideoTime(sec);
-                  } else if (activeSlotObj && activeSlotObj.preview.format !== "gif") {
-                    const localSec = (sec - activeSlotObj.trimStartSec) / (activeSlotObj.speed || 1);
-                    const mediaEl = videoRef.current || stageAudioRef.current;
-                    if (mediaEl) mediaEl.pause();
-                    setVideoPlaying(false);
-                    seekActiveVideoMedia(localSec);
+                  // Always scrub the Original source video when dragging Trim handles so the exact cut frame is visible
+                  if (activeVideoKey !== "orig") {
+                    switchVideoKey("orig", sec);
+                    return;
                   }
+                  if (videoRef.current) {
+                    videoRef.current.pause();
+                    videoRef.current.currentTime = sec;
+                  }
+                  videoPosByKeyRef.current.orig = sec;
+                  setVideoPlaying(false);
+                  setVideoTime(sec);
                 }}
               />
 
@@ -1709,10 +1735,7 @@ export function MediaCompareStage({
                     type="button"
                     onClick={() => {
                       const pos = trimPlayheadSec ?? videoTime;
-                      onChangeTrim(
-                        pos <= 0.02 ? "" : formatTrimTimestamp(pos),
-                        vidOpts.trimEnd,
-                      );
+                      setSmartTrimStart(pos);
                     }}
                     className="h-6 px-2 rounded-[4px] wolf-btn-secondary text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
                   >
@@ -1723,10 +1746,7 @@ export function MediaCompareStage({
                     type="button"
                     onClick={() => {
                       const pos = trimPlayheadSec ?? videoTime;
-                      onChangeTrim(
-                        vidOpts.trimStart,
-                        pos >= duration - 0.02 ? "" : formatTrimTimestamp(pos),
-                      );
+                      setSmartTrimEnd(pos);
                     }}
                     className="h-6 px-2 rounded-[4px] wolf-btn-secondary text-[10.5px] font-medium inline-flex items-center gap-1 cursor-pointer"
                   >
@@ -1736,7 +1756,10 @@ export function MediaCompareStage({
                   {hasTrim && (
                     <button
                       type="button"
-                      onClick={() => onChangeTrim("", "")}
+                      onClick={() => {
+                        onChangeTrim("", "");
+                        if (activeVideoKey !== "orig") switchVideoKey("orig");
+                      }}
                       className="h-6 px-2 rounded-[4px] wolf-btn-secondary text-[10.5px] text-[var(--wm-text-muted)] hover:text-[var(--wm-text)] cursor-pointer"
                     >
                       {t.forge.compareClearTrim}

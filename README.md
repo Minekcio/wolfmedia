@@ -24,11 +24,12 @@
 
 | Module | What It Does |
 |---|---|
-| **Download** | Downloads video, audio, playlists, and images via `yt-dlp` with an in-window preview player, pre-download trimming, live file size estimates, Simple & Advanced formats (Discord 10/25 MB, H.264/H.265/VP9/AV1, 24/30/48/60 FPS, MP3/FLAC/WAV), custom presets, playlist picker (up to 500 tracks), Batch URLs (up to 10 previews + `Queue this`), direct images/Reddit galleries, and local browser cookies (Opera GX, Chrome, Edge, Brave, Firefox, `cookies.txt`). |
-| **Convert** | Batch image conversion (WebP, JPG, PNG, AVIF, BMP, TIFF, HEIC) with a live Before/After A/B slider (`1x/2x/4x` zoom), resize, EXIF strip, and subfolder preservation; plus a 4-slot video & audio comparator (`Original` + `A/B/C` with slot targeting and overwrite protection), 2-pass target MB, frame-accurate trim, WebM/GIF, smart bitrate audio extraction, loudness leveling, audio/video effects, and batch filename templates. |
+| **Download** | Downloads video, audio, animated GIF/WebP, playlists, and images via `yt-dlp` with an in-window preview player, pre-download trimming, live file size estimates, 9 Simple quick tiles (Video MP4, GIF, WebP, Discord 10/20/50 MB, MP3/FLAC/WAV) & Advanced formats (MP4/MKV/WebM/MOV/AVI/FLV/GIF/WebP, H.264/H.265/VP9/AV1, 24/30/48/60 FPS), custom presets, playlist picker (up to 500 tracks), Batch URLs (up to 10 previews + `Queue this`), direct images/Reddit galleries, `.wmqueue.json` stash import, and local browser cookies (Opera GX, Chrome, Edge, Brave, Firefox, `cookies.txt`). |
+| **Convert** | Batch image conversion (WebP, JPG, PNG, AVIF, BMP, TIFF, HEIC) with a live Before/After A/B slider (`1x/2x/4x` zoom), resize, EXIF strip, and subfolder preservation; plus a 4-slot video & audio comparator (`Original` + `A/B/C` with slot targeting and overwrite protection), 2-pass target MB (10/20/50 MB quick buttons & Discord presets), frame-accurate trim, WebM/GIF, smart bitrate audio extraction, loudness leveling, audio/video effects, and batch filename templates. |
 | **Enhance** | Hardware-aware local AI tools using on-demand SHA-256 verified models in `Data/models/`: **Real-ESRGAN Vulkan** (`2x/4x` image upscaling), **DeepFilterNet** (4-level voice denoising), and **MDX-Net** DirectML/CPU (vocal & instrumental separation with a Live Stem Mixer). |
+| **Browser Extension** | Optional Manifest V3 companion (`extension/` - Opera GX, Chrome, Edge, Brave, Vivaldi, Firefox) communicating strictly over local `127.0.0.1:47821` with pairing token auth (`X-WolfMedia-Token`) and extension-only `Origin` validation. Supports 1-click Send to Inspector (with two-way synced auto-batch appending), Direct Queue with 9 quick formats + custom presets, right-click context menu, two-way theme sync, offline link stash with badge counter, batch sync, and SHA-256 verified `.wmqueue.json` export. |
 
-WolfMedia starts in **English** by default and includes a 1-click **EN / PL** language toggle, 3 dark themes (**Crimson Harvest**, **WMS Amber**, **Midnight Violet**), a built-in **Guide**, and automatic settings persistence.
+WolfMedia starts in **English** by default and includes a 1-click **EN / PL** language toggle, 3 dark themes (**Crimson Harvest**, **WMS Amber**, **Midnight Violet**) with theme-synced taskbar/shortcut icons, a built-in **Guide**, and automatic settings persistence.
 
 ---
 
@@ -54,6 +55,10 @@ WolfMedia starts in **English** by default and includes a 1-click **EN / PL** la
 |---|---|
 | ![Convert Video & Audio](docs/screenshots/04-convert-video-audio.png) | ![Enhance AI Stem Mixer](docs/screenshots/05-enhance-ai-mixer.png) |
 
+### Browser Companion Extension (`Crimson Harvest`)
+
+![WolfMedia Browser Extension (Crimson Harvest)](docs/screenshots/06-browser-extension.png)
+
 ---
 
 ## Installation
@@ -65,8 +70,19 @@ WolfMedia starts in **English** by default and includes a 1-click **EN / PL** la
    - *First launch note: Windows SmartScreen may show an "Unknown publisher" prompt because this is an indie open-source build without a paid code-signing certificate. Click **More info -> Run anyway**.*
 4. Open **Settings & Engines** and click **Install / Repair All** to download official SHA-256 verified `yt-dlp` and `FFmpeg` into `Data/tools/`.
 
-**VirusTotal Scans (v1.0.0 - 0 detections):**
-- **WolfMedia.exe:** [VirusTotal EXE Report](https://www.virustotal.com/gui/file/21f6296c1fc25f8907732b810c94fbff08e9ac003641f9fadacf92cf24c84e6c) · **Release ZIP:** [VirusTotal ZIP Report](https://www.virustotal.com/gui/file/8463210ce85ce017577451c8434648893c4e8959b4499000aa43d5ba255e7c96)
+**VirusTotal Scans (v1.1.0 - 0 detections):**
+- **WolfMedia.exe:** [VirusTotal EXE Report](https://www.virustotal.com/gui/file/78e49983da6b6571c4b79395adfd77300caea6015ce3e3b1bb307db1c537bfe6) · **Release ZIP:** [VirusTotal ZIP Report](https://www.virustotal.com/gui/file/ac8990d7ea0baff1d7f9dff1f27e4f2dcf2053c65151b708ccbc114a579e8e07)
+
+### Optional: Browser Companion Extension (Local Unpacked)
+The Release ZIP and repository include the Manifest V3 companion in `extension/` (zero registry edits, zero extra background helper EXEs, strictly local `127.0.0.1:47821`):
+1. Open your browser's Extensions page:
+   - **Opera GX:** `opera://extensions`
+   - **Chrome / Brave / Vivaldi:** `chrome://extensions`
+   - **Edge:** `edge://extensions`
+   - **Firefox:** `about:debugging#/runtime/this-firefox` -> **Load Temporary Add-on** -> select `extension/manifest.json`
+2. Enable **Developer mode**, click **Load unpacked**, and select the `extension/` folder inside your extracted `WolfMedia` directory.
+3. In WolfMedia, open **Settings & Engines -> Browser Extension -> Copy Pairing Token**, open the extension settings (gear icon), paste the token, and click **Save & Reconnect**.
+4. Pin the WolfMedia icon to your browser toolbar. Right-click any supported page/link/video/image or click the popup to **Send to Inspector** (automatically appends to Batch when sending multiple links; toggleable in both desktop and extension settings) or **Download to Queue**. When WolfMedia is closed, links are saved to your local Offline Stash with a toolbar badge and can be synced in 1 click or exported as `.wmqueue.json`.
 
 ### Option 2: Build From Source (For Transparency / Advanced Users)
 If you prefer to inspect the source code and compile the executable yourself:

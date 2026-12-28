@@ -88,10 +88,10 @@ export function renderPreviewFilename(opts: {
 }
 
 export function parseTimestampSeconds(ts: string): number | null {
-  const text = ts.trim();
+  const text = ts.trim().replace(",", ".");
   if (!text) return null;
   const parts = text.split(":");
-  if (parts.length > 3) return null;
+  if (parts.length > 3 || parts.some((p) => p.trim() === "")) return null;
   const nums = parts.map((p) => Number(p));
   if (nums.some((n) => !Number.isFinite(n) || n < 0)) return null;
   if (nums.length === 1) return nums[0];
@@ -102,9 +102,10 @@ export function parseTimestampSeconds(ts: string): number | null {
 export function isTrimRangeInvalid(start: string, end: string): boolean {
   const s = start.trim();
   const e = end.trim();
-  if (!s || !e) return false;
-  const sSec = parseTimestampSeconds(s);
-  const eSec = parseTimestampSeconds(e);
-  if (sSec === null || eSec === null) return false;
-  return eSec <= sSec;
+  const sSec = s ? parseTimestampSeconds(s) : null;
+  const eSec = e ? parseTimestampSeconds(e) : null;
+  if (s && sSec === null) return true;
+  if (e && eSec === null) return true;
+  if (sSec !== null && eSec !== null) return eSec <= sSec;
+  return false;
 }

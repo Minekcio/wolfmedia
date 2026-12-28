@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin, urlparse
 
-from PIL import Image
+from PIL import Image, ImageSequence
 
 from ..core.fs_safe import encode_iri, safe_move, sanitize_filename
 from ..core.queue_manager import JobContext
@@ -128,7 +128,7 @@ def _fetch_reddit_images(url: str, timeout: int = 12) -> dict[str, Any] | None:
     json_url = f"https://www.reddit.com{clean_path}.json?raw_json=1"
     req = urllib.request.Request(
         encode_iri(json_url),
-        headers={"User-Agent": "WolfMedia/1.0.0 (+https://github.com/Minekcio/wolfmedia)", "Accept": "application/json"},
+        headers={"User-Agent": "WolfMedia/1.1.0 (+https://github.com/Minekcio/wolfmedia)", "Accept": "application/json"},
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout, context=_get_ssl_context()) as resp:
@@ -239,9 +239,26 @@ def _head_content_length(url: str, headers: dict[str, str], timeout: int = 4) ->
         req = urllib.request.Request(encode_iri(url), headers=headers, method="HEAD")
         with urllib.request.urlopen(req, timeout=timeout, context=_get_ssl_context()) as resp:
             val = int(resp.headers.get("Content-Length") or 0)
-            return max(0, val)
+            if val > 0:
+                return val
     except Exception:
-        return 0
+        pass
+    # Fallback for CDNs (e.g. Instagram / X) that omit Content-Length on HEAD or reject HEAD with 403/405
+    try:
+        range_headers = {**headers, "Range": "bytes=0-0"}
+        req = urllib.request.Request(encode_iri(url), headers=range_headers, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout, context=_get_ssl_context()) as resp:
+            cr = resp.headers.get("Content-Range") or ""
+            if "/" in cr:
+                total_str = cr.rsplit("/", 1)[-1].strip()
+                if total_str.isdigit():
+                    return max(0, int(total_str))
+            val = int(resp.headers.get("Content-Length") or 0)
+            if val > 1:
+                return val
+    except Exception:
+        pass
+    return 0
 
 
 def probe_image_url(url: str, timeout: int = 15) -> dict[str, Any] | None:
@@ -297,6 +314,87 @@ def probe_image_url(url: str, timeout: int = 15) -> dict[str, Any] | None:
     return None
 
 
+_MAX_ANIM_FRAMES = 600
+
+
+def _convert_image_bytes(
+    data: bytes,
+    src_ext: str,
+    target_format: str,
+) -> tuple[bytes, str]:
+    """Convert static or animated image bytes (e.g. animated WebP <-> GIF) cleanly via Pillow."""
+    tgt = (target_format or "").lower().strip()
+    if tgt not in ("gif", "webp") or src_ext.lower() == tgt:
+        return (data, src_ext)
+
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            n_frames = int(getattr(im, "n_frames", 1) or 1)
+            if n_frames > _MAX_ANIM_FRAMES:
+                return (data, src_ext)
+            loop = int(im.info.get("loop", 0) or 0)
+            frames: list[Image.Image] = []
+            durations: list[int] = []
+
+            if n_frames > 1:
+                for frame in ImageSequence.Iterator(im):
+                    dur = int(frame.info.get("duration") or im.info.get("duration") or 100)
+                    durations.append(max(20, min(10_000, dur)))
+                    frames.append(frame.convert("RGBA"))
+            else:
+                frames.append(im.convert("RGBA"))
+
+            buf = io.BytesIO()
+            if tgt == "gif":
+                pal_frames: list[Image.Image] = []
+                for fr in frames:
+                    alpha = fr.getchannel("A")
+                    has_alpha = alpha.getextrema()[0] < 250
+                    if has_alpha:
+                        # Reserve palette index 255 for transparent pixels
+                        quant = fr.convert("RGB").quantize(colors=255, method=Image.Quantize.MEDIANCUT)
+                        mask = alpha.point(lambda p: 255 if p < 128 else 0)
+                        quant.paste(255, mask)
+                        quant.info["transparency"] = 255
+                        pal_frames.append(quant)
+                    else:
+                        pal_frames.append(fr.convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT))
+
+                save_kw: dict[str, Any] = {"format": "GIF", "optimize": False}
+                if len(pal_frames) > 1:
+                    save_kw.update(
+                        {
+                            "save_all": True,
+                            "append_images": pal_frames[1:],
+                            "duration": durations,
+                            "loop": loop,
+                            "disposal": 2,
+                        }
+                    )
+                if "transparency" in pal_frames[0].info:
+                    save_kw["transparency"] = pal_frames[0].info["transparency"]
+                pal_frames[0].save(buf, **save_kw)
+            else:
+                save_kw = {"format": "WEBP", "quality": 82, "method": 4}
+                if len(frames) > 1:
+                    save_kw.update(
+                        {
+                            "save_all": True,
+                            "append_images": frames[1:],
+                            "duration": durations,
+                            "loop": loop,
+                        }
+                    )
+                frames[0].save(buf, **save_kw)
+
+            out_bytes = buf.getvalue()
+            if out_bytes:
+                return (out_bytes, tgt)
+    except Exception:
+        pass
+    return (data, src_ext)
+
+
 def download_image_grab_job(
     ctx: JobContext,
     *,
@@ -305,6 +403,7 @@ def download_image_grab_job(
     output_dir: Path,
     temp_root: Path,
     overwrite: bool = False,
+    target_format: str = "",
 ) -> list[str]:
     """Download a direct image or photo gallery cleanly into output_dir."""
     ctx.update(progress=8.0, stage="Inspecting image...", speed="", eta="")
@@ -344,6 +443,9 @@ def download_image_grab_job(
             if not data:
                 continue
             ext = _ext_from_content_type_or_url(ctype, img_url, data=data)
+            if target_format in ("gif", "webp") and ext != target_format:
+                ctx.update(stage=f"Converting to {target_format.upper()}...")
+                data, ext = _convert_image_bytes(data, ext, target_format)
             filename = (
                 sanitize_filename(f"{safe_base}_{idx + 1:02d}.{ext}")
                 if total > 1

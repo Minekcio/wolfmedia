@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,9 @@ from ..core.hardware import detect_hardware
 from ..core.media_detect import classify_local_file
 from ..core.paths import AppPaths, is_packaged
 from ..core.queue_manager import QueueManager
+from ..core.stash_io import MAX_STASH_ITEMS, parse_stash_bytes, parse_stash_file, validate_http_url
 from ..core.tools_manager import ToolsManager
+from ..core.win_chrome import normalize_theme_id
 from ..engines.enhance_engine import EnhanceRegistry
 from ..engines.ffmpeg_engine import (
     generate_media_preview,
@@ -49,6 +52,14 @@ class WolfMediaService:
         self._media_tokens: dict[str, Path] = {}
         self._path_to_token: dict[str, str] = {}
         self._stream_tokens: dict[str, dict[str, Any]] = {}
+
+        self.active_port: int = 0
+        self._ext_lock = threading.Lock()
+        self._ext_inbox: list[dict[str, Any]] = []
+        self._ext_inspect_listener: Callable[[dict[str, Any]], bool] | None = None
+        self._ext_queue_listener: Callable[[], None] | None = None
+        self._ext_theme_listener: Callable[[str], None] | None = None
+        self._ext_prefs_listener: Callable[[dict[str, Any]], None] | None = None
 
     def register_media_path(self, path: Path) -> str:
         resolved = str(Path(path).resolve())
@@ -87,6 +98,26 @@ class WolfMediaService:
         with self._media_lock:
             return self._stream_tokens.get(token)
 
+    def set_ext_listeners(
+        self,
+        *,
+        on_inspect: Callable[[dict[str, Any]], bool] | None = None,
+        on_queue: Callable[[], None] | None = None,
+        on_theme: Callable[[str], None] | None = None,
+        on_prefs: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
+        with self._ext_lock:
+            self._ext_inspect_listener = on_inspect
+            self._ext_queue_listener = on_queue
+            self._ext_theme_listener = on_theme
+            self._ext_prefs_listener = on_prefs
+
+    def drain_ext_inbox(self) -> list[dict[str, Any]]:
+        with self._ext_lock:
+            items = list(self._ext_inbox)
+            self._ext_inbox.clear()
+            return items
+
     def get_health(self) -> dict[str, Any]:
         return {
             "ok": True,
@@ -97,7 +128,238 @@ class WolfMediaService:
             "packaged": is_packaged(),
             "heifSupported": HEIF_SUPPORTED,
             "dataDir": str(self.paths.data_dir),
+            "port": self.active_port,
         }
+
+    def ext_ping(self) -> dict[str, Any]:
+        cfg = self.config.get_config()
+        q = self.queue.list_jobs()
+        return {
+            "ok": True,
+            "appName": APP_NAME,
+            "version": APP_VERSION,
+            "port": self.active_port,
+            "theme": str(cfg.get("theme_accent") or "crimson-wheat"),
+            "lang": "pl" if cfg.get("language") == "pl" else "en",
+            "extAutoBatch": bool(cfg.get("ext_auto_batch", True)),
+            "activeJobs": int(q.get("activeCount") or 0),
+            "totalJobs": len(q.get("jobs") or []),
+            "toolsReady": bool(self.tools.get_ytdlp_path() and self.tools.get_ffmpeg_path()),
+        }
+
+    def ext_presets(self) -> dict[str, Any]:
+        all_presets = self.config.list_presets()
+        grab_presets = [
+            {
+                "id": str(p.get("id") or ""),
+                "name": str(p.get("name") or "Custom Preset"),
+                "options": p.get("options") if isinstance(p.get("options"), dict) else {},
+            }
+            for p in all_presets
+            if p.get("category") == "grab"
+        ]
+        simple = [
+            {"id": "best", "labelEn": "Video (MP4)", "labelPl": "Wideo (MP4)"},
+            {"id": "gif", "labelEn": "GIF", "labelPl": "GIF"},
+            {"id": "webp", "labelEn": "WebP", "labelPl": "WebP"},
+            {"id": "discord_10", "labelEn": "Discord 10 MB", "labelPl": "Discord 10 MB"},
+            {"id": "discord_20", "labelEn": "Discord 20 MB", "labelPl": "Discord 20 MB"},
+            {"id": "discord_50", "labelEn": "Discord 50 MB", "labelPl": "Discord 50 MB"},
+            {"id": "audio_mp3", "labelEn": "MP3", "labelPl": "MP3"},
+            {"id": "audio_flac", "labelEn": "FLAC", "labelPl": "FLAC"},
+            {"id": "audio_wav", "labelEn": "WAV", "labelPl": "WAV"},
+        ]
+        return {
+            "simple": simple,
+            "custom": grab_presets,
+            "defaultOutputDir": str(self.config.get_output_dir()),
+        }
+
+    def _extract_ext_items(self, payload: dict[str, Any]) -> tuple[list[dict[str, str]], int]:
+        raw_items: list[dict[str, Any]] = []
+        if isinstance(payload.get("items"), list):
+            for entry in payload["items"][:MAX_STASH_ITEMS]:
+                if isinstance(entry, dict):
+                    raw_items.append(entry)
+                elif isinstance(entry, str):
+                    raw_items.append({"url": entry})
+        elif isinstance(payload.get("urls"), list):
+            for u in payload["urls"][:MAX_STASH_ITEMS]:
+                raw_items.append({"url": u})
+        elif payload.get("url"):
+            raw_items.append({"url": payload.get("url"), "title": payload.get("title") or ""})
+
+        valid: list[dict[str, str]] = []
+        seen: set[str] = set()
+        skipped = 0
+        for item in raw_items:
+            clean_url, _err = validate_http_url(item.get("url"))
+            if not clean_url or clean_url in seen:
+                skipped += 1
+                continue
+            seen.add(clean_url)
+            valid.append(
+                {
+                    "url": clean_url,
+                    "title": str(item.get("title") or "").strip()[:300],
+                }
+            )
+        return (valid, skipped)
+
+    def ext_inspect(self, payload: dict[str, Any]) -> dict[str, Any]:
+        valid, skipped = self._extract_ext_items(payload)
+        if not valid:
+            raise ValueError("No valid http:// or https:// URLs provided.")
+
+        event = {
+            "urls": [it["url"] for it in valid],
+            "titles": [it["title"] for it in valid],
+            "mode": "batch" if len(valid) > 1 else "single",
+        }
+        with self._ext_lock:
+            listener = self._ext_inspect_listener
+
+        delivered = False
+        if listener is not None:
+            try:
+                delivered = bool(listener(event))
+            except Exception:
+                delivered = False
+
+        if not delivered:
+            with self._ext_lock:
+                self._ext_inbox.append(event)
+                if len(self._ext_inbox) > 10:
+                    self._ext_inbox = self._ext_inbox[-10:]
+
+        return {"ok": True, "count": len(valid), "skipped": skipped}
+
+    def ext_queue(self, payload: dict[str, Any]) -> dict[str, Any]:
+        valid, skipped = self._extract_ext_items(payload)
+        if not valid:
+            raise ValueError("No valid http:// or https:// URLs provided.")
+
+        cfg = self.config.get_config()
+        preset_aliases = {
+            "mp3": "audio_mp3",
+            "flac": "audio_flac",
+            "wav": "audio_wav",
+            "discord_25": "discord_20",
+        }
+        raw_preset = str(payload.get("preset") or "best").strip()
+        preset = preset_aliases.get(raw_preset, raw_preset)
+        if preset not in (
+            "best",
+            "gif",
+            "webp",
+            "discord_10",
+            "discord_20",
+            "discord_50",
+            "audio_mp3",
+            "audio_flac",
+            "audio_wav",
+        ):
+            preset = "best"
+        custom_preset_id = str(payload.get("customPresetId") or "").strip()
+
+        advanced: dict[str, Any] | None = None
+        sponsorblock = bool(cfg.get("sponsorblock_default", False))
+        subtitles = False
+        strip_metadata = bool(cfg.get("strip_exif_default", True))
+
+        if custom_preset_id:
+            for p in self.config.list_presets():
+                if p.get("id") == custom_preset_id and p.get("category") == "grab":
+                    opts = p.get("options") if isinstance(p.get("options"), dict) else {}
+                    raw_adv = opts.get("advanced")
+                    if isinstance(raw_adv, dict):
+                        advanced = {**raw_adv, "enabled": True}
+                    if isinstance(opts.get("sponsorblock"), bool):
+                        sponsorblock = opts["sponsorblock"]
+                    if isinstance(opts.get("subtitles"), bool):
+                        subtitles = opts["subtitles"]
+                    if isinstance(opts.get("stripMetadata"), bool):
+                        strip_metadata = opts["stripMetadata"]
+                    break
+
+        cookies_browser = str(cfg.get("default_cookies_browser") or "none")
+        cookies_file = str(cfg.get("cookies_file") or "")
+        output_dir = str(self.config.get_output_dir())
+
+        jobs: list[dict[str, Any]] = []
+        for item in valid:
+            job = self.grab_start(
+                {
+                    "url": item["url"],
+                    "title": item["title"],
+                    "preset": preset,
+                    "formatSelector": "best",
+                    "cookiesBrowser": cookies_browser,
+                    "cookiesFile": cookies_file,
+                    "sponsorblock": sponsorblock,
+                    "subtitles": subtitles,
+                    "stripMetadata": strip_metadata,
+                    "outputDir": output_dir,
+                    "advanced": advanced,
+                }
+            )
+            jobs.append({"id": job["id"], "title": job["title"]})
+
+        with self._ext_lock:
+            listener = self._ext_queue_listener
+        if listener is not None:
+            try:
+                listener()
+            except Exception:
+                pass
+
+        return {
+            "ok": True,
+            "queuedCount": len(jobs),
+            "skippedCount": skipped,
+            "jobs": jobs,
+        }
+
+    def ext_set_theme(self, payload: dict[str, Any]) -> dict[str, Any]:
+        theme = normalize_theme_id(str(payload.get("theme") or ""))
+        self.config.update_config({"theme_accent": theme})
+        with self._ext_lock:
+            listener = self._ext_theme_listener
+        if listener is not None:
+            try:
+                listener(theme)
+            except Exception:
+                pass
+        return {"ok": True, "theme": theme}
+
+    def ext_set_prefs(self, payload: dict[str, Any]) -> dict[str, Any]:
+        patch: dict[str, Any] = {}
+        if "extAutoBatch" in payload:
+            patch["ext_auto_batch"] = bool(payload.get("extAutoBatch"))
+        elif "ext_auto_batch" in payload:
+            patch["ext_auto_batch"] = bool(payload.get("ext_auto_batch"))
+        if patch:
+            updated = self.config.update_config(patch)
+        else:
+            updated = self.config.get_config()
+        prefs = {"extAutoBatch": bool(updated.get("ext_auto_batch", True))}
+        with self._ext_lock:
+            listener = self._ext_prefs_listener
+        if listener is not None:
+            try:
+                listener(prefs)
+            except Exception:
+                pass
+        return {"ok": True, **prefs}
+
+    def import_stash(self, payload: dict[str, Any]) -> dict[str, Any]:
+        raw_path = str(payload.get("path") or "").strip()
+        if raw_path:
+            return parse_stash_file(Path(raw_path))
+        content = payload.get("content")
+        if isinstance(content, str):
+            return parse_stash_bytes(content.encode("utf-8"))
+        raise ValueError("Provide a stash file path or JSON content.")
 
     def get_hardware(self, force_refresh: bool = False) -> dict[str, Any]:
         with self._hw_lock:

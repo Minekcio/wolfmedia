@@ -14,6 +14,7 @@ import { EnhanceView } from "./features/enhance/EnhanceView";
 import type {
   AppConfig,
   BrowserOption,
+  ExtInspectEvent,
   HardwareProfile,
   Lang,
   MediaFileItem,
@@ -58,7 +59,7 @@ function getBootLang(): Lang {
 }
 
 function getBootVersion(): string {
-  return getBootPayload()?.version || "1.0.0";
+  return getBootPayload()?.version || "1.1.0";
 }
 
 function getBootOutputDir(): string {
@@ -92,6 +93,7 @@ export function App() {
   const [queue, setQueue] = useState<QueueState>({ paused: false, activeCount: 0, jobs: [] });
   const [forgeFiles, setForgeFiles] = useState<MediaFileItem[]>([]);
   const [enhanceFiles, setEnhanceFiles] = useState<MediaFileItem[]>([]);
+  const [extInspectSignal, setExtInspectSignal] = useState<{ seq: number; event: ExtInspectEvent } | null>(null);
   const [osDragActive, setOsDragActive] = useState(false);
   const [skippedFiles, setSkippedFiles] = useState<string[]>([]);
   const osDragDepthRef = useRef(0);
@@ -258,7 +260,60 @@ export function App() {
       .getHardware(false)
       .then((hw) => setHardware(hw))
       .catch(() => {});
+
+    void api
+      .drainExtInbox()
+      .then((res) => {
+        if (Array.isArray(res.events) && res.events.length > 0) {
+          const latest = res.events[res.events.length - 1];
+          if (latest && Array.isArray(latest.urls) && latest.urls.length > 0) {
+            setActiveTab("grab");
+            setExtInspectSignal((prev) => ({ seq: (prev?.seq || 0) + 1, event: latest }));
+          }
+        }
+      })
+      .catch(() => {});
   }, [bootDataReady]);
+
+  useEffect(() => {
+    const onExtInspect = (ev: Event) => {
+      const custom = ev as CustomEvent<ExtInspectEvent>;
+      const detail = custom.detail;
+      if (detail && Array.isArray(detail.urls) && detail.urls.length > 0) {
+        setActiveTab("grab");
+        setExtInspectSignal((prev) => ({ seq: (prev?.seq || 0) + 1, event: detail }));
+      }
+    };
+    const onExtQueue = () => {
+      setQueueOpen(true);
+      void refreshQueue();
+    };
+    const onExtTheme = (ev: Event) => {
+      const custom = ev as CustomEvent<string>;
+      const next = normalizeTheme(custom.detail);
+      userPickedThemeRef.current = true;
+      appliedNativeThemeRef.current = next;
+      setTheme(next);
+      setConfig((prev) => (prev ? { ...prev, theme_accent: next } : prev));
+    };
+    const onExtPrefs = (ev: Event) => {
+      const custom = ev as CustomEvent<{ extAutoBatch?: boolean }>;
+      if (typeof custom.detail?.extAutoBatch === "boolean") {
+        const nextVal = custom.detail.extAutoBatch;
+        setConfig((prev) => (prev ? { ...prev, ext_auto_batch: nextVal } : prev));
+      }
+    };
+    window.addEventListener("wolfmedia:ext-inspect", onExtInspect);
+    window.addEventListener("wolfmedia:ext-queue-updated", onExtQueue);
+    window.addEventListener("wolfmedia:ext-theme", onExtTheme);
+    window.addEventListener("wolfmedia:ext-prefs", onExtPrefs);
+    return () => {
+      window.removeEventListener("wolfmedia:ext-inspect", onExtInspect);
+      window.removeEventListener("wolfmedia:ext-queue-updated", onExtQueue);
+      window.removeEventListener("wolfmedia:ext-theme", onExtTheme);
+      window.removeEventListener("wolfmedia:ext-prefs", onExtPrefs);
+    };
+  }, [refreshQueue]);
 
   // Prevent accidental internal text/element dragging without interfering with OS file drops
   useEffect(() => {
@@ -504,6 +559,8 @@ export function App() {
                   config?.ui_state?.grab as Record<string, unknown> | undefined
                 }
                 deferInit={!bootDataReady}
+                extInspectSignal={extInspectSignal}
+                extAutoBatch={config?.ext_auto_batch ?? true}
                 playerUnmuted={playerUnmuted}
                 playerVolume={playerVolume}
                 onPlayerAudioChange={handlePlayerAudioChange}

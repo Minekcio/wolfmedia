@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "WolfMedia Companion",
+  "version": "1.1.0",
+  "description": "Send links directly to local WolfMedia desktop app (Inspector or Queue) with offline stash and SHA-256 export.",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1/*"
+  ],
+  "icons": {
+    "16": "icons/crimson-16.png",
+    "32": "icons/crimson-32.png",
+    "48": "icons/crimson-48.png",
+    "128": "icons/crimson-128.png"
+  },
+  "action": {
+    "default_title": "WolfMedia Companion",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/crimson-16.png",
+      "32": "icons/crimson-32.png",
+      "48": "icons/crimson-48.png",
+      "128": "icons/crimson-128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "wolfmedia-companion@minekcio.local",
+      "strict_min_version": "121.0"
+    }
+  }
+}

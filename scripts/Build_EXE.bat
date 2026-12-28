@@ -1,5 +1,7 @@
 @echo off
 setlocal
+set "PYTHONUTF8=1"
+set "PYTHONIOENCODING=utf-8"
 cd /d "%~dp0\.."
 
 set "ROOT_DIR=%CD%"
@@ -163,12 +165,10 @@ for /f "usebackq delims=" %%V in (`"%VSWHERE%" -latest -products * -requires Mic
 if "%NUITKA_CC%"=="" (
     where cl.exe >nul 2>nul && set "NUITKA_CC=--msvc=latest"
 )
-set "NUITKA_LTO="
 if not "%NUITKA_CC%"=="" (
     echo [Nuitka] Detected MSVC Build Tools - using --msvc=latest.
 ) else (
     echo [Nuitka] MSVC not found - using MinGW64 compiler.
-    set "NUITKA_LTO=--lto=no"
 )
 
 set "NUITKA_SLIM=--nofollow-import-to=pydoc --nofollow-import-to=doctest --nofollow-import-to=pdb --nofollow-import-to=test --nofollow-import-to=unittest --nofollow-import-to=tkinter --nofollow-import-to=xmlrpc --nofollow-import-to=ftplib --nofollow-import-to=smtplib --nofollow-import-to=imaplib --nofollow-import-to=poplib --nofollow-import-to=telnetlib --nofollow-import-to=sympy --nofollow-import-to=mpmath --nofollow-import-to=scipy --nofollow-import-to=matplotlib --nofollow-import-to=numpy.testing --nofollow-import-to=numpy.f2py --nofollow-import-to=numpy.distutils --nofollow-import-to=onnxruntime.transformers --nofollow-import-to=onnxruntime.quantization --nofollow-import-to=onnxruntime.tools --nofollow-import-to=onnxruntime.training --nofollow-import-to=webview.platforms.gtk --nofollow-import-to=webview.platforms.cocoa --nofollow-import-to=webview.platforms.qt --nofollow-import-to=webview.platforms.android --nofollow-import-to=distutils --nofollow-import-to=setuptools --nofollow-import-to=pkg_resources --nofollow-import-to=pip --nofollow-import-to=ensurepip --nofollow-import-to=lib2to3 --nofollow-import-to=curses --nofollow-import-to=idlelib --nofollow-import-to=turtle --nofollow-import-to=venv"
@@ -179,7 +179,7 @@ mkdir "%NUITKA_OUT%" >nul 2>nul
 
 echo.
 echo %MSG_NUITKA_BUILD%
-"%BUILD_PY%" -m nuitka --standalone --jobs=%NUMBER_OF_PROCESSORS% %NUITKA_CC% %NUITKA_LTO% --windows-console-mode=disable --assume-yes-for-downloads %NUITKA_SLIM% --output-dir="%NUITKA_OUT%" --include-package=wolfmedia_app --include-module=onnxruntime --include-package=onnxruntime.capi --include-package-data=onnxruntime.capi --include-data-dir=backend/ui_dist=Data/ui_dist %NUITKA_ICON% --company-name="Minekcio" --product-name="WolfMedia" --file-description="WolfMedia - Local Media Suite" --copyright="Copyright 2026 Minekcio" --file-version=1.0.0.0 --product-version=1.0.0.0 --output-filename=WolfMedia.exe WolfMedia.py
+"%BUILD_PY%" -m nuitka --standalone --jobs=%NUMBER_OF_PROCESSORS% %NUITKA_CC% --windows-console-mode=disable --assume-yes-for-downloads %NUITKA_SLIM% --output-dir="%NUITKA_OUT%" --include-package=wolfmedia_app --include-module=onnxruntime --include-package=onnxruntime.capi --include-package-data=onnxruntime.capi --include-data-dir=backend/ui_dist=Data/ui_dist %NUITKA_ICON% --company-name="Minekcio" --product-name="WolfMedia" --file-description="WolfMedia - Local Media Suite" --copyright="Copyright 2026 Minekcio" --file-version=1.1.0.1 --product-version=1.1.0.0 --output-filename=WolfMedia.exe WolfMedia.py
 if errorlevel 1 (
     echo %MSG_NUITKA_ERR%
     goto BUILD_FAIL
@@ -205,6 +205,10 @@ if not exist "%NUITKA_OUT%\WolfMedia.dist\WebView2Loader.dll" (
 
 xcopy /E /I /Y /Q "%NUITKA_OUT%\WolfMedia.dist\*" "%TARGET_DIR%\" >nul
 if not exist "%TARGET_DIR%\Data" mkdir "%TARGET_DIR%\Data" >nul 2>nul
+if exist "%ROOT_DIR%\scripts\WolfMedia.exe.config" copy /Y "%ROOT_DIR%\scripts\WolfMedia.exe.config" "%TARGET_DIR%\WolfMedia.exe.config" >nul 2>nul
+if exist "%ROOT_DIR%\extension\manifest.json" xcopy /E /I /Y /Q "%ROOT_DIR%\extension" "%TARGET_DIR%\extension\" >nul 2>nul
+if exist "%ROOT_DIR%\LICENSE" copy /Y "%ROOT_DIR%\LICENSE" "%TARGET_DIR%\Data\LICENSE" >nul 2>nul
+if exist "%ROOT_DIR%\THIRD-PARTY-LICENSES.md" copy /Y "%ROOT_DIR%\THIRD-PARTY-LICENSES.md" "%TARGET_DIR%\Data\THIRD-PARTY-LICENSES.md" >nul 2>nul
 goto RESTORE_AND_FINISH
 
 :BUILD_PYINSTALLER
@@ -240,6 +244,10 @@ if errorlevel 1 (
 if not exist "%ROOT_DIR%\dist\WolfMedia\WolfMedia.exe" goto BUILD_FAIL
 xcopy /E /I /Y /Q "%ROOT_DIR%\dist\WolfMedia\*" "%TARGET_DIR%\" >nul
 if not exist "%TARGET_DIR%\Data" mkdir "%TARGET_DIR%\Data" >nul 2>nul
+if exist "%ROOT_DIR%\scripts\WolfMedia.exe.config" copy /Y "%ROOT_DIR%\scripts\WolfMedia.exe.config" "%TARGET_DIR%\WolfMedia.exe.config" >nul 2>nul
+if exist "%ROOT_DIR%\extension\manifest.json" xcopy /E /I /Y /Q "%ROOT_DIR%\extension" "%TARGET_DIR%\extension\" >nul 2>nul
+if exist "%ROOT_DIR%\LICENSE" copy /Y "%ROOT_DIR%\LICENSE" "%TARGET_DIR%\Data\LICENSE" >nul 2>nul
+if exist "%ROOT_DIR%\THIRD-PARTY-LICENSES.md" copy /Y "%ROOT_DIR%\THIRD-PARTY-LICENSES.md" "%TARGET_DIR%\Data\THIRD-PARTY-LICENSES.md" >nul 2>nul
 goto RESTORE_AND_FINISH
 
 :RESTORE_AND_FINISH

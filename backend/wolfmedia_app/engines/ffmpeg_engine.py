@@ -43,9 +43,14 @@ def format_eta_seconds(seconds: float) -> str:
     return f"{m}m {s:02d}s"
 
 
+def normalize_timestamp_text(ts: str) -> str:
+    """Normalize whitespace and Polish comma decimals (e.g. '1:40,27' -> '1:40.27')."""
+    return (ts or "").strip().replace(",", ".")
+
+
 def parse_timestamp_seconds(ts: str) -> float:
-    """Parse timestamps like '1:30', '0:01:15.5', or '90' into seconds."""
-    text = ts.strip()
+    """Parse timestamps like '1:30', '0:01:15.5', '1:40,27', or '90' into seconds."""
+    text = normalize_timestamp_text(ts)
     if not text:
         return 0.0
     parts = text.split(":")
@@ -53,36 +58,129 @@ def parse_timestamp_seconds(ts: str) -> float:
         if len(parts) == 1:
             return max(0.0, float(parts[0]))
         if len(parts) == 2:
-            return max(0.0, int(parts[0]) * 60 + float(parts[1]))
+            mins = int(parts[0])
+            secs = float(parts[1])
+            if mins < 0 or secs < 0:
+                return 0.0
+            return mins * 60 + secs
         if len(parts) == 3:
-            return max(0.0, int(parts[0]) * 3600 + int(parts[1]) * 60 + float(parts[2]))
+            hrs = int(parts[0])
+            mins = int(parts[1])
+            secs = float(parts[2])
+            if hrs < 0 or mins < 0 or secs < 0:
+                return 0.0
+            return hrs * 3600 + mins * 60 + secs
     except ValueError:
         return 0.0
     return 0.0
 
 
+def _try_parse_timestamp_seconds(ts: str) -> float | None:
+    """Strict timestamp parser returning None for malformed input."""
+    text = normalize_timestamp_text(ts)
+    if not text:
+        return None
+    parts = text.split(":")
+    if len(parts) > 3:
+        return None
+    try:
+        if len(parts) == 1:
+            val = float(parts[0])
+            return val if val >= 0 else None
+        if len(parts) == 2:
+            mins = int(parts[0])
+            secs = float(parts[1])
+            return (mins * 60 + secs) if (mins >= 0 and secs >= 0) else None
+        hrs = int(parts[0])
+        mins = int(parts[1])
+        secs = float(parts[2])
+        return (hrs * 3600 + mins * 60 + secs) if (hrs >= 0 and mins >= 0 and secs >= 0) else None
+    except ValueError:
+        return None
+
+
 def validate_trim_range(trim_start: str, trim_end: str) -> None:
-    """Validate optional trim timestamps and reject inverted ranges (Start >= End)."""
-    s = trim_start.strip()
-    e = trim_end.strip()
-    if s and e:
-        s_sec = parse_timestamp_seconds(s)
-        e_sec = parse_timestamp_seconds(e)
-        if e_sec <= s_sec:
-            raise ValueError(f"Trim end ({e}) must be greater than start ({s}).")
+    """Validate optional trim timestamps and reject malformed or inverted ranges (Start >= End)."""
+    s = normalize_timestamp_text(trim_start)
+    e = normalize_timestamp_text(trim_end)
+    s_sec = _try_parse_timestamp_seconds(s) if s else None
+    e_sec = _try_parse_timestamp_seconds(e) if e else None
+    if s and s_sec is None:
+        raise ValueError(f"Invalid trim start timestamp: '{trim_start.strip()}'.")
+    if e and e_sec is None:
+        raise ValueError(f"Invalid trim end timestamp: '{trim_end.strip()}'.")
+    if s_sec is not None and e_sec is not None and e_sec <= s_sec:
+        raise ValueError(f"Trim end ({e}) must be greater than start ({s}).")
 
 
-def effective_trim_duration(total_sec: float, trim_start: str, trim_end: str) -> float:
-    """Return effective output duration after applying optional trim range."""
-    s = trim_start.strip()
-    e = trim_end.strip()
+def effective_trim_duration(
+    total_sec: float,
+    trim_start: str,
+    trim_end: str,
+    trim_action: str = "keep",
+) -> float:
+    """Return effective output duration after applying optional trim range (keep or remove)."""
+    s = normalize_timestamp_text(trim_start)
+    e = normalize_timestamp_text(trim_end)
     if not s and not e:
         return total_sec
     s_sec = parse_timestamp_seconds(s) if s else 0.0
     e_sec = parse_timestamp_seconds(e) if e else total_sec
+    if total_sec > 0:
+        e_sec = min(total_sec, e_sec)
+    if trim_action == "remove":
+        if total_sec <= 0:
+            return 0.0
+        removed = max(0.0, e_sec - s_sec)
+        return max(0.0, total_sec - removed)
     if e_sec > s_sec:
         return e_sec - s_sec
     return max(0.0, total_sec - s_sec)
+
+
+def _build_trim_seek_args(
+    trim_start: str,
+    trim_end: str,
+    *,
+    stream_copy: bool = False,
+    speed: float = 1.0,
+) -> tuple[list[str], list[str]]:
+    """Build (pre_input_args, post_input_args) for accurate FFmpeg seeking.
+
+    - Re-encoding uses hybrid seeking: fast coarse input seek (5s before start) + exact output -ss and -t
+      scaled by speed, guaranteeing frame-accurate cuts on VFR/B-frame/edit-list MP4s.
+    - Stream copy uses input -ss + output -t (never input -to, avoiding edit-list PTS drift).
+    """
+    s = normalize_timestamp_text(trim_start)
+    e = normalize_timestamp_text(trim_end)
+    s_sec = parse_timestamp_seconds(s) if s else 0.0
+    e_sec = parse_timestamp_seconds(e) if e else 0.0
+    has_end = bool(e) and e_sec > s_sec
+    cut_dur = (e_sec - s_sec) if has_end else 0.0
+
+    pre_args: list[str] = []
+    post_args: list[str] = []
+
+    if stream_copy:
+        if s_sec > 0.001:
+            pre_args.extend(["-ss", f"{s_sec:.3f}"])
+        if has_end:
+            post_args.extend(["-t", f"{cut_dur:.3f}"])
+        return (pre_args, post_args)
+
+    # Frame-accurate hybrid seek for re-encode paths
+    if s_sec > 5.0:
+        pre_args.extend(["-ss", f"{s_sec - 5.0:.3f}"])
+        post_args.extend(["-ss", "5.000"])
+    elif s_sec > 0.001:
+        post_args.extend(["-ss", f"{s_sec:.3f}"])
+
+    if has_end:
+        safe_speed = _clamp_speed(speed)
+        out_t = (cut_dur / safe_speed) if abs(safe_speed - 1.0) >= 0.02 else cut_dur
+        post_args.extend(["-t", f"{max(0.04, out_t):.3f}"])
+
+    return (pre_args, post_args)
 
 
 def _parse_fps_ratio(raw: str | None) -> float:
@@ -221,13 +319,15 @@ def _resolve_trim_bounds(
     trim_start: str,
     trim_end: str,
     filename: str = "",
+    trim_action: str = "keep",
 ) -> tuple[str, str, float]:
     """Validate and clamp trim range against actual file duration."""
     validate_trim_range(trim_start, trim_end)
-    s_str = trim_start.strip()
-    e_str = trim_end.strip()
+    s_str = normalize_timestamp_text(trim_start)
+    e_str = normalize_timestamp_text(trim_end)
     s_sec = parse_timestamp_seconds(s_str) if s_str else 0.0
     e_sec = parse_timestamp_seconds(e_str) if e_str else 0.0
+    action = "remove" if str(trim_action or "keep").lower().strip() == "remove" else "keep"
 
     if raw_duration > 0:
         if s_str and s_sec >= raw_duration - 0.05:
@@ -238,7 +338,15 @@ def _resolve_trim_bounds(
         if e_str and e_sec >= raw_duration - 0.02:
             e_str = ""
 
-    eff_dur = effective_trim_duration(raw_duration, s_str, e_str)
+        if action == "remove" and (s_str or e_str):
+            eff_start = s_sec if s_str else 0.0
+            eff_end = parse_timestamp_seconds(e_str) if e_str else raw_duration
+            if eff_start <= 0.02 and eff_end >= raw_duration - 0.02:
+                raise ValueError(
+                    "Cannot cut out the entire clip - narrow the Start/End range to keep part of the media."
+                )
+
+    eff_dur = effective_trim_duration(raw_duration, s_str, e_str, trim_action=action)
     return (s_str, e_str, eff_dur)
 
 
@@ -528,11 +636,7 @@ def compress_to_target_mb(
     audio_kbps = 0 if mute_audio else (96 if target_mb <= 12 else 128)
     video_kbps = calculate_target_video_bitrate_kbps(target_mb, out_dur, audio_kbps)
 
-    trim_args: list[str] = []
-    if safe_start:
-        trim_args.extend(["-ss", safe_start])
-    if safe_end:
-        trim_args.extend(["-to", safe_end])
+    pre_trim, post_trim = _build_trim_seek_args(safe_start, safe_end, stream_copy=False, speed=speed)
 
     vf_parts = _build_video_filters(effects, eff_dur)
     if target_mb <= 10.5 and out_dur >= 45:
@@ -556,6 +660,7 @@ def compress_to_target_mb(
 
     # Keep preset, pix_fmt, and VBV limits identical across Pass 1 and Pass 2 (x264 rejects mismatched weightp/pix_fmt)
     common_video_args = [
+        *post_trim,
         *scale_filter,
         "-c:v",
         "libx264",
@@ -574,7 +679,7 @@ def compress_to_target_mb(
     pass1 = [
         str(ffmpeg_exe),
         "-y",
-        *trim_args,
+        *pre_trim,
         "-i",
         str(input_path),
         *common_video_args,
@@ -590,7 +695,7 @@ def compress_to_target_mb(
     pass2 = [
         str(ffmpeg_exe),
         "-y",
-        *trim_args,
+        *pre_trim,
         "-i",
         str(input_path),
         *common_video_args,
@@ -634,9 +739,10 @@ def compress_to_target_mb(
         fallback = [
             str(ffmpeg_exe),
             "-y",
-            *trim_args,
+            *pre_trim,
             "-i",
             str(input_path),
+            *post_trim,
             *scale_filter,
             "-c:v",
             "libx264",
@@ -671,6 +777,82 @@ def compress_to_target_mb(
     return output_path
 
 
+def convert_video_to_animated(
+    *,
+    ffmpeg_exe: Path,
+    ffprobe_exe: Path | None,
+    input_path: Path,
+    output_path: Path,
+    target_format: str,
+    fps: int = 15,
+    max_height: int = 0,
+    strip_metadata: bool = False,
+    ctx: JobContext | None = None,
+    progress_base: float = 55.0,
+    progress_end: float = 95.0,
+) -> Path:
+    """Convert a downloaded video clip into a high-quality looping GIF or animated WebP."""
+    fmt = target_format.lower().strip()
+    if fmt not in ("gif", "webp"):
+        raise ValueError(f"Unsupported animated format: {target_format}")
+
+    out_dur = float(probe_media_info(ffprobe_exe, input_path).get("duration") or 0.0)
+    eff_fps = max(5, min(30, int(fps or 15)))
+
+    if max_height and max_height > 0:
+        cap_h = max(120, min(1080, int(max_height)))
+        scale_expr = f"scale=-2:'min({cap_h},ih)':flags=lanczos"
+    else:
+        default_w = 540 if fmt == "gif" else 720
+        scale_expr = f"scale='min({default_w},iw)':-2:flags=lanczos"
+
+    cmd = [str(ffmpeg_exe), "-y", "-i", str(input_path)]
+    if fmt == "gif":
+        vf = (
+            f"fps={eff_fps},{scale_expr},"
+            "split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=3"
+        )
+        cmd.extend(["-vf", vf, "-an", "-loop", "0"])
+        stage = "Converting to GIF..."
+    else:
+        vf = f"fps={eff_fps},{scale_expr}"
+        cmd.extend(
+            [
+                "-vf",
+                vf,
+                "-c:v",
+                "libwebp",
+                "-lossless",
+                "0",
+                "-compression_level",
+                "4",
+                "-q:v",
+                "75",
+                "-preset",
+                "default",
+                "-loop",
+                "0",
+                "-an",
+            ]
+        )
+        stage = "Converting to WebP..."
+
+    if strip_metadata:
+        cmd.extend(["-map_metadata", "-1"])
+    cmd.append(str(output_path))
+
+    _run_ffmpeg_cmd(
+        cmd,
+        ctx,
+        cwd=output_path.parent,
+        duration_sec=out_dur,
+        progress_start=progress_base,
+        progress_end=progress_end,
+        stage_label=stage,
+    )
+    return output_path
+
+
 def build_video_forge_command(
     *,
     ffmpeg_exe: Path,
@@ -679,7 +861,8 @@ def build_video_forge_command(
     mode: str,
     trim_start: str = "",
     trim_end: str = "",
-    lossless: bool = True,
+    trim_action: str = "keep",
+    lossless: bool = False,
     gif_fps: int = 15,
     gif_width: int = 540,
     audio_format: str = "mp3",
@@ -689,22 +872,143 @@ def build_video_forge_command(
     strip_metadata: bool = False,
     effects: dict[str, Any] | None = None,
     eff_duration: float = 0.0,
+    has_audio: bool = True,
 ) -> list[str]:
-    """Build single-pass FFmpeg command for trim, webm, gif, extract_audio, or normalize with optional effects."""
-    cmd = [str(ffmpeg_exe), "-y"]
-    if trim_start.strip():
-        cmd.extend(["-ss", trim_start.strip()])
-    if trim_end.strip():
-        cmd.extend(["-to", trim_end.strip()])
-    cmd.extend(["-i", str(input_path)])
-
+    """Build single-pass FFmpeg command for frame-accurate trim (keep or cut-out), webm, gif, audio, or loudness."""
     is_audio_src = input_path.suffix.lower() in _AUDIO_ONLY_EXTS
     has_fx = _has_media_effects(effects)
-    mute_audio = bool((effects or {}).get("muteAudio", False))
+    mute_audio = bool((effects or {}).get("muteAudio", False)) or not has_audio
+    speed = _clamp_speed((effects or {}).get("speed", 1.0))
+    action = "remove" if str(trim_action or "keep").lower().strip() == "remove" else "keep"
+
+    s_clean = normalize_timestamp_text(trim_start)
+    e_clean = normalize_timestamp_text(trim_end)
+    s_sec = parse_timestamp_seconds(s_clean) if s_clean else 0.0
+    e_sec = parse_timestamp_seconds(e_clean) if e_clean else 0.0
+
+    # Reduce edge-case "remove" ranges (cutting off start or end only) to standard hybrid keep seeks
+    use_middle_cutout = False
+    if action == "remove" and (s_clean or e_clean):
+        if s_sec <= 0.02 and e_clean:
+            # Removing [0 .. e_sec] == keeping [e_sec .. end]
+            s_clean, e_clean = e_clean, ""
+            s_sec, e_sec = parse_timestamp_seconds(s_clean), 0.0
+        elif s_sec > 0.02 and not e_clean:
+            # Removing [s_sec .. end] == keeping [0 .. s_sec]
+            s_clean, e_clean = "", s_clean
+            s_sec, e_sec = 0.0, parse_timestamp_seconds(e_clean)
+        elif s_sec > 0.02 and e_clean and e_sec > s_sec:
+            use_middle_cutout = True
+
+    use_stream_copy = (
+        mode == "trim"
+        and lossless
+        and not has_fx
+        and not use_middle_cutout
+    )
+
+    if use_middle_cutout:
+        cmd = [str(ffmpeg_exe), "-y", "-i", str(input_path)]
+        is_audio_only_out = is_audio_src or mode in ("extract_audio", "normalize_audio")
+
+        if is_audio_only_out:
+            af_parts = _build_audio_filters(
+                effects,
+                eff_duration,
+                normalize_lufs=(normalize_lufs or mode == "normalize_audio"),
+                target_lufs=target_lufs,
+            )
+            fc = (
+                f"[0:a]atrim=start=0:end={s_sec:.3f},asetpts=PTS-STARTPTS[a0];"
+                f"[0:a]atrim=start={e_sec:.3f},asetpts=PTS-STARTPTS[a1];"
+                "[a0][a1]concat=n=2:v=0:a=1[ac]"
+            )
+            if af_parts:
+                fc += f";[ac]{','.join(af_parts)}[aout]"
+                a_map = "[aout]"
+            else:
+                a_map = "[ac]"
+            out_ext = output_path.suffix.lstrip(".").lower() or audio_format
+            cmd.extend(["-filter_complex", fc, "-map", a_map, "-vn", *_audio_codec_args(out_ext, audio_bitrate)])
+        else:
+            keep_audio_stream = (not mute_audio) and (mode != "gif")
+            if keep_audio_stream:
+                fc = (
+                    f"[0:v]trim=start=0:end={s_sec:.3f},setpts=PTS-STARTPTS[v0];"
+                    f"[0:a]atrim=start=0:end={s_sec:.3f},asetpts=PTS-STARTPTS[a0];"
+                    f"[0:v]trim=start={e_sec:.3f},setpts=PTS-STARTPTS[v1];"
+                    f"[0:a]atrim=start={e_sec:.3f},asetpts=PTS-STARTPTS[a1];"
+                    "[v0][a0][v1][a1]concat=n=2:v=1:a=1[vc][ac]"
+                )
+            else:
+                fc = (
+                    f"[0:v]trim=start=0:end={s_sec:.3f},setpts=PTS-STARTPTS[v0];"
+                    f"[0:v]trim=start={e_sec:.3f},setpts=PTS-STARTPTS[v1];"
+                    "[v0][v1]concat=n=2:v=1:a=0[vc]"
+                )
+
+            vf_parts = _build_video_filters(effects, eff_duration)
+            if mode == "gif":
+                fps = max(5, min(30, int(gif_fps)))
+                width = max(160, min(1280, int(gif_width)))
+                prefix = (",".join(vf_parts) + ",") if vf_parts else ""
+                fc += (
+                    f";[vc]{prefix}fps={fps},scale={width}:-1:flags=lanczos,"
+                    "split[s0][s1];[s0]palettegen=stats_mode=diff[p];[s1][p]paletteuse=dither=bayer[vout]"
+                )
+                cmd.extend(["-filter_complex", fc, "-map", "[vout]", "-an", "-loop", "0"])
+            else:
+                if mode == "trim":
+                    vf_parts.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
+                if vf_parts:
+                    fc += f";[vc]{','.join(vf_parts)}[vout]"
+                    v_map = "[vout]"
+                else:
+                    v_map = "[vc]"
+
+                a_map = ""
+                if keep_audio_stream:
+                    af_parts = _build_audio_filters(effects, eff_duration)
+                    if af_parts:
+                        fc += f";[ac]{','.join(af_parts)}[aout]"
+                        a_map = "[aout]"
+                    else:
+                        a_map = "[ac]"
+
+                cmd.extend(["-filter_complex", fc, "-map", v_map])
+                if keep_audio_stream:
+                    cmd.extend(["-map", a_map])
+                else:
+                    cmd.append("-an")
+
+                if mode == "webm":
+                    cmd.extend(["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-row-mt", "1"])
+                    if keep_audio_stream:
+                        cmd.extend(["-c:a", "libopus", "-b:a", "128k"])
+                else:
+                    cmd.extend(["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "fast"])
+                    if keep_audio_stream:
+                        cmd.extend(["-c:a", "aac", "-b:a", "192k"])
+                    cmd.extend(["-movflags", "+faststart"])
+
+        if strip_metadata:
+            cmd.extend(["-map_metadata", "-1"])
+        cmd.append(str(output_path))
+        return cmd
+
+    pre_trim, post_trim = _build_trim_seek_args(
+        s_clean,
+        e_clean,
+        stream_copy=use_stream_copy,
+        speed=speed,
+    )
+    cmd = [str(ffmpeg_exe), "-y", *pre_trim, "-i", str(input_path), *post_trim]
 
     if mode == "trim":
-        if lossless and not has_fx:
+        if use_stream_copy:
             cmd.extend(["-c", "copy", "-avoid_negative_ts", "make_zero"])
+            if output_path.suffix.lower() in (".mp4", ".mov", ".m4a", ".m4v"):
+                cmd.extend(["-movflags", "+faststart"])
         elif is_audio_src:
             cmd.append("-vn")
             af = _build_audio_filters(effects, eff_duration, normalize_lufs=normalize_lufs, target_lufs=target_lufs)
@@ -715,7 +1019,7 @@ def build_video_forge_command(
         else:
             vf = _build_video_filters(effects, eff_duration)
             vf.append("scale=trunc(iw/2)*2:trunc(ih/2)*2")
-            cmd.extend(["-vf", ",".join(vf), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-preset", "fast"])
+            cmd.extend(["-vf", ",".join(vf), "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "fast"])
             if mute_audio:
                 cmd.append("-an")
             else:
@@ -810,13 +1114,20 @@ def generate_media_preview(
 
     trim_start = str(options.get("trimStart", ""))
     trim_end = str(options.get("trimEnd", ""))
-    safe_start, safe_end, _ = _resolve_trim_bounds(src_dur, trim_start, trim_end, src_path.name)
+    trim_action = (
+        "remove"
+        if (mode == "trim" and str(options.get("trimAction", "keep")).lower().strip() == "remove")
+        else "keep"
+    )
+    safe_start, safe_end, full_eff_raw = _resolve_trim_bounds(
+        src_dur, trim_start, trim_end, src_path.name, trim_action=trim_action
+    )
 
     start_sec = parse_timestamp_seconds(safe_start) if safe_start else 0.0
     end_sec = parse_timestamp_seconds(safe_end) if safe_end else src_dur
     if end_sec <= start_sec and src_dur > start_sec:
         end_sec = src_dur
-    full_eff_dur = max(0.5, (end_sec - start_sec) if end_sec > start_sec else (src_dur or 10.0))
+    full_eff_dur = max(0.5, full_eff_raw if full_eff_raw > 0 else (src_dur or 10.0))
 
     is_audio_out = is_audio_src or mode in ("extract_audio", "normalize_audio")
     max_preview = (
@@ -824,10 +1135,16 @@ def generate_media_preview(
         if full_clip
         else (15.0 if is_audio_out else 10.0)
     )
-    is_partial = full_eff_dur > max_preview + 0.25
-    clip_dur = min(full_eff_dur, max_preview)
-    p_start_ts = _format_ts(start_sec) if start_sec > 0.01 else ""
-    p_end_ts = _format_ts(start_sec + clip_dur) if (is_partial or safe_end) else ""
+    if trim_action == "remove" and (safe_start or safe_end):
+        is_partial = False
+        clip_dur = full_eff_dur
+        p_start_ts = safe_start
+        p_end_ts = safe_end
+    else:
+        is_partial = full_eff_dur > max_preview + 0.25
+        clip_dur = min(full_eff_dur, max_preview)
+        p_start_ts = _format_ts(start_sec) if start_sec > 0.01 else ""
+        p_end_ts = _format_ts(start_sec + clip_dur) if (is_partial or safe_end) else ""
 
     audio_format = str(options.get("audioFormat", "mp3")).lower()
     requested_bitrate = str(options.get("audioBitrate", "auto"))
@@ -836,9 +1153,10 @@ def generate_media_preview(
     target_lufs = float(options.get("targetLufs", -14.0))
     strip_metadata = bool(options.get("stripMetadata", False))
     target_mb = float(options.get("targetMb", 9.5))
-    lossless = bool(options.get("lossless", True))
+    lossless = bool(options.get("lossless", False))
     gif_fps = int(options.get("gifFps", 15))
     gif_width = int(options.get("gifWidth", 540))
+    src_has_audio = bool(info.get("hasAudio")) if (info.get("hasVideo") or src_dur > 0) else True
 
     if is_audio_out:
         out_ext = audio_format if mode in ("extract_audio", "normalize_audio") else src_path.suffix.lstrip(".").lower() or "mp3"
@@ -900,6 +1218,7 @@ def generate_media_preview(
                 mode=mode,
                 trim_start=p_start_ts,
                 trim_end=p_end_ts,
+                trim_action=trim_action,
                 lossless=lossless,
                 gif_fps=gif_fps,
                 gif_width=gif_width,
@@ -910,6 +1229,7 @@ def generate_media_preview(
                 strip_metadata=strip_metadata,
                 effects=options,
                 eff_duration=clip_dur,
+                has_audio=src_has_audio,
             )
             _run_ffmpeg_cmd(cmd, cwd=preview_dir)
 
@@ -954,9 +1274,14 @@ def run_batch_media_forge(
     target_mb = float(options.get("targetMb", 9.5))
     trim_start = str(options.get("trimStart", ""))
     trim_end = str(options.get("trimEnd", ""))
+    trim_action = (
+        "remove"
+        if (mode == "trim" and str(options.get("trimAction", "keep")).lower().strip() == "remove")
+        else "keep"
+    )
     validate_trim_range(trim_start, trim_end)
 
-    lossless = bool(options.get("lossless", True))
+    lossless = bool(options.get("lossless", False))
     gif_fps = int(options.get("gifFps", 15))
     gif_width = int(options.get("gifWidth", 540))
     audio_format = str(options.get("audioFormat", "mp3")).lower()
@@ -999,9 +1324,10 @@ def run_batch_media_forge(
             pct_end = ((idx + 1) / total) * 100.0
             ctx.update(progress=pct_start, stage=f"Processing {idx + 1}/{total}: {src.name}")
 
+            effective_copy = lossless and (trim_action != "remove") and not _has_media_effects(options)
             suffix = (
                 src.suffix.lstrip(".")
-                if mode == "trim" and src.suffix and (lossless or src.suffix.lower() in _AUDIO_ONLY_EXTS)
+                if mode == "trim" and src.suffix and (effective_copy or src.suffix.lower() in _AUDIO_ONLY_EXTS)
                 else out_ext
             )
             out_name = render_batch_filename(
@@ -1044,9 +1370,10 @@ def run_batch_media_forge(
                     raise ValueError(f"'{src.name}' has no audio track to extract or process.")
                 raw_dur = float(src_info.get("duration") or 0.0)
                 safe_start, safe_end, eff_dur = _resolve_trim_bounds(
-                    raw_dur, trim_start, trim_end, src.name
+                    raw_dur, trim_start, trim_end, src.name, trim_action=trim_action
                 )
                 resolved_br = resolve_audio_bitrate(audio_bitrate, src_info, audio_format)
+                src_has_audio = bool(src_info.get("hasAudio")) if (src_info.get("hasVideo") or raw_dur > 0) else True
                 cmd = build_video_forge_command(
                     ffmpeg_exe=ffmpeg_exe,
                     input_path=src,
@@ -1054,6 +1381,7 @@ def run_batch_media_forge(
                     mode=mode,
                     trim_start=safe_start,
                     trim_end=safe_end,
+                    trim_action=trim_action,
                     lossless=lossless,
                     gif_fps=gif_fps,
                     gif_width=gif_width,
@@ -1064,6 +1392,7 @@ def run_batch_media_forge(
                     strip_metadata=strip_metadata,
                     effects=options,
                     eff_duration=eff_dur,
+                    has_audio=src_has_audio,
                 )
                 speed = _clamp_speed(options.get("speed", 1.0))
                 _run_ffmpeg_cmd(
